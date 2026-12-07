@@ -1,0 +1,523 @@
+--- a/Emerge/subagents/object_location/context.py
++++ b/Emerge/subagents/object_location/context.py
+@@ -30,14 +30,12 @@
+    a generic product type. When same-kind candidates look alike, the requested
+    spatial relation is mandatory identity evidence rather than optional scene
+    context.
+-4. Give every plausible candidate a unique `candidate_id` and an English SAM3
+-   prompt grounded in the current images. Describe its physical category and
+-   visible distinguishing attributes. When a requested visible spatial relation
+-   distinguishes otherwise similar instances, include the concise relation and
+-   visible reference object in the prompt, for example "patterned bowl next to
+-   the red cookies box". Exclude coordinates and irrelevant scene details. Do
+-   not put an unsupported semantic identity into the prompt.
+-5. Call `segment_candidates` once with all plausible candidates. Review every
++4. Give each relevant object category a unique `candidate_id` for its semantic
++   `target_key`. Send SAM3 the short standalone English category, for example
++   "bowl" and "cookie box" as separate prompts. Keep color and spatial
++   relations in the target description and use them when choosing from the
++   returned masks. A single "bowl" prompt can return several bowl instances.
++5. Call `segment_candidates` once with all relevant categories. Review every
+    returned full-view overlay one view at a time. For each candidate, record the
+    exact per-view instance whose mask covers that same physical object. Exclude
+    a view whenever the mask jumps to a distractor, even if its confidence is
+@@ -59,8 +57,9 @@
+ Hard stop: when a segmentation result contains a candidate confirmed in at
+ least two views by both appearance and every requested spatial relation, the
+ next tool call must localize that candidate. A mask in two views is not enough
+-when the instance relation is unresolved. Repeat segmentation only when no
+-candidate has two relation-consistent detections.
++when the instance relation is unresolved. Repeat a tool request only if the
++camera observation or candidate categories have changed. Report the target as
++unlocated when the available masks cannot establish its identity.
+ 
+ Choose the best-supported candidate when appearance and requested relation give
+ it a meaningful advantage, even if small text is unreadable. Report ambiguity
+@@ -72,9 +71,8 @@
+ last tool call, respond with at most two short sentences containing only nearby
+ objects and rough qualitative relations visible in the original images. Do not
+ repeat coordinates, dimensions, orientation, confidence, view names, or other
+-diagnostics in the final response. Keep irrelevant scene context out of SAM3
+-prompts, but preserve identity-defining reference objects and spatial relations
+-in relation-aware prompts and verification.
++diagnostics in the final response. Preserve identity-defining reference objects
++and spatial relations when checking candidate masks against the original images.
+ Do not calculate or report quantitative distances. Treat `found: false` as
+ unlocated.
+ """.strip()
+--- a/Emerge/subagents/object_location/skills/object-localization/SKILL.md
++++ b/Emerge/subagents/object_location/skills/object-localization/SKILL.md
+@@ -12,13 +12,13 @@
+ 3. Use general visual and semantic knowledge to compare the requested object kind with evidence visible in the current scene. Cross-check each physical candidate, relation reference object, and requested spatial relation across views. Never invent an appearance attribute or relation that the images do not show.
+ 4. Inventory all distinct physical candidates and visible reference objects that could satisfy the request before choosing one. Do not select only the most prominent candidate.
+ 5. Compare appearance and identity-defining support, containment, proximity, direction, or between relations. When same-kind candidates look alike, the requested relation is mandatory identity evidence.
+-6. Assign each physical candidate a unique `candidate_id`. Generate a concise English prompt grounded in its visible appearance and, when required to distinguish instances, its visible relation to the named reference object.
+-7. Include a requested visible spatial relation in the SAM3 prompt when it identifies the intended instance, for example `patterned bowl next to the red cookies box`. Exclude coordinates and irrelevant nearby objects. Never borrow attributes or relations from another object.
+-8. Call `segment_candidates` with all plausible candidates together. Inspect every returned full-view overlay separately. Record the exact per-view instance covering the same physical object and verify its requested relation to the same reference object.
++6. Assign each relevant object category a unique `candidate_id` for the semantic `target_key`. Give SAM3 a short English category prompt, such as `bowl` or `cookie box`.
++7. Keep the original attributes and spatial relations for instance selection. Use separate SAM3 prompts for the target category and each reference category. One category prompt can return multiple instances in a view.
++8. Call `segment_candidates` with the relevant categories together. Inspect every returned full-view overlay separately. Record the exact per-view instance covering the same physical object and verify its requested relation to the same reference object.
+ 9. A relational candidate is usable only when at least two verified views support both the same object and the requested relation. A mask in two views is insufficient while instance identity remains unresolved. VGGT geometry is reused within the run.
+ 10. Decide semantic identity only after reviewing the original images and candidate overlays. Reject an identical-looking candidate that violates the requested relation; SAM3 confidence is not identity evidence.
+ 11. Call `locate_candidates` with the confirmed `candidate_id`, requested semantic `object_key`, and explicitly checked `verified_instances`, pairing each view with the correct instance number. Never assume instance ranks stay stable across views.
+ 12. Select the best-supported candidate using both appearance and requested relation. Report ambiguity rather than guessing when the relation cannot distinguish the remaining candidates. Never localize an unconfirmed target.
+-13. Reuse measured coordinates from `locate_candidates`; never estimate coordinates from images. In the final response, provide only brief qualitative scene context. Keep irrelevant context out of SAM3 prompts, but preserve every identity-defining relation and reference object.
++13. Reuse measured coordinates from `locate_candidates`; never estimate coordinates from images. In the final response, provide only brief qualitative scene context. Preserve every identity-defining relation when checking the candidate masks.
+ 
+ Treat `found: false` as unlocated. A successful mask is not sufficient by itself: appearance and every requested spatial relation must identify the same physical instance.
+--- a/Emerge/subagents/object_location/skills/object-localization/agents/openai.yaml
++++ b/Emerge/subagents/object_location/skills/object-localization/agents/openai.yaml
+@@ -1,4 +1,4 @@
+ interface:
+   display_name: "Object Localization"
+   short_description: "Verify visual candidates, then locate the selected target"
+-  default_prompt: "Given an object and any identity-defining spatial relation, inspect all camera images, preserve the relation and its visible reference object in relation-aware SAM3 prompts, review every instance overlay across views, and locate only the candidate confirmed by both appearance and relation."
++  default_prompt: "Inspect all camera images and send SAM3 separate short category prompts for the target and its reference objects. Use the requested appearance and spatial relation to choose the same target instance across views before localizing it."
+--- a/Emerge/subagents/object_location/tools/location/engine.py
++++ b/Emerge/subagents/object_location/tools/location/engine.py
+@@ -13,6 +13,7 @@
+     estimate_object_locations,
+ )
+ from Emerge.subagents.object_location.tools.observation import (
++    CameraObservation,
+     ObservationStore,
+ )
+ from external_model_server.model_service.client import AsyncModelClient
+@@ -53,11 +54,13 @@
+         self._min_consistent_views = min_consistent_views
+         self._geometry: dict[str, Any] | None = None
+         self._segmentation: CandidateSegmentation | None = None
++        self._observation: CameraObservation | None = None
+ 
+     def reset(self) -> None:
+         """Clear all model outputs cached for the previous sub-agent run."""
+         self._geometry = None
+         self._segmentation = None
++        self._observation = None
+ 
+     async def close(self) -> None:
+         await asyncio.gather(self._vggt.close(), self._sam3.close())
+@@ -72,6 +75,11 @@
+             raise ValueError("candidate_id must be unique within one candidate round")
+ 
+         observation = self._store.current()
++        if observation is not self._observation:
++            self.reset()
++            self._observation = observation
++        if self._segmentation is not None and self._segmentation.candidates == tuple(candidates):
++            return self._segmentation
+         targets = [
+             {
+                 "object_key": candidate["candidate_id"],
+@@ -114,9 +122,9 @@
+         selections: list[dict[str, Any]],
+     ) -> dict[str, Any]:
+         """Locate semantic targets from candidate masks confirmed by the agent."""
+-        if self._segmentation is None:
++        if self._segmentation is None or self._observation is not self._store.current():
+             raise RuntimeError(
+-                "No candidate masks are available. Call segment_candidates first."
++                "No candidate masks are available for the current observation. Call segment_candidates first."
+             )
+ 
+         candidates_by_id = {
+--- a/Emerge/subagents/object_location/tools/observation.py
++++ b/Emerge/subagents/object_location/tools/observation.py
+@@ -39,12 +39,17 @@
+             self.workspace / "artifacts/observations/observation.json"
+         )
+         self._current: CameraObservation | None = None
++        self._manifest: str | None = None
+ 
+     def reset(self) -> None:
+         self._current = None
++        self._manifest = None
+ 
+     def load(self) -> CameraObservation:
+-        payload = json.loads(self.manifest_path.read_text(encoding="utf-8"))
++        manifest = self.manifest_path.read_text(encoding="utf-8")
++        if self._current is not None and self._manifest == manifest:
++            return self._current
++        payload = json.loads(manifest)
+         views = []
+         for item in payload["views"]:
+             image_path = self.workspace / item["image_path"]
+@@ -66,6 +71,8 @@
+             reference_view=str(payload["reference_view"]),
+             views=tuple(views),
+         )
++        # Versioned camera manifests are published after the corresponding frames.
++        self._manifest = manifest if "revision" in payload else None
+         return self._current
+ 
+     def current(self) -> CameraObservation:
+--- a/Emerge/subagents/object_location/tools/observe_scene.py
++++ b/Emerge/subagents/object_location/tools/observe_scene.py
+@@ -15,6 +15,7 @@
+ class ObserveSceneTool(Tool):
+     def __init__(self, store: ObservationStore) -> None:
+         self._store = store
++        self._shown = None
+ 
+     @property
+     def name(self) -> str:
+@@ -33,6 +34,8 @@
+ 
+     async def execute(self) -> SubagentToolResult:
+         observation = self._store.load()
++        if observation is self._shown:
++            return SubagentToolResult(text="The camera observation is unchanged. Use the original camera views already attached.")
+         content = []
+         for view in observation.views:
+             content.extend(
+@@ -45,7 +48,9 @@
+             "reference_view": observation.reference_view,
+             "views": [view.name for view in observation.views],
+         }
+-        return SubagentToolResult(
++        result = SubagentToolResult(
+             text=json.dumps(summary, ensure_ascii=False),
+             content=tuple(content),
+         )
++        self._shown = observation
++        return result
+--- a/Emerge/subagents/object_location/tools/segment_candidates.py
++++ b/Emerge/subagents/object_location/tools/segment_candidates.py
+@@ -34,6 +34,7 @@
+     def __init__(self, engine: LocationEngine) -> None:
+         self._engine = engine
+         self.last_error: str | None = None
++        self._shown: CandidateSegmentation | None = None
+ 
+     @property
+     def name(self) -> str:
+@@ -42,12 +43,11 @@
+     @property
+     def description(self) -> str:
+         return (
+-            "Segment every visual candidate description for the requested "
++            "Segment the relevant object categories for the requested "
+             "object and return labeled masks over all full camera views. First "
+-            "call observe_scene and inspect the images. Give each plausible "
+-            "candidate a concise prompt grounded in visible appearance. When a "
+-            "requested spatial relation distinguishes same-kind instances, include "
+-            "that relation and its visible reference object in the prompt. One "
++            "call observe_scene and inspect the images. Use short standalone "
++            "category prompts such as 'bowl' and 'cookie box'. Apply requested "
++            "attributes and spatial relations when reviewing the overlays. One "
+             "prompt can return up to two instances labeled #1 and #2 in each view. "
+             "Do not choose the final semantic target before reviewing appearance "
+             "and relation evidence in these overlays. All candidates are sent to "
+@@ -62,11 +62,9 @@
+                 "candidates": {
+                     "type": "array",
+                     "description": (
+-                        "Separate visible appearance hypotheses grouped by the "
+-                        "semantic target they could represent. When visually "
+-                        "identical instances differ by a requested relation, use "
+-                        "relation-aware candidate prompts tied to the visible "
+-                        "reference object."
++                        "Separate object categories grouped by their semantic "
++                        "targets. Use one prompt for multiple instances of the "
++                        "same category and segment reference objects separately."
+                     ),
+                     "items": {
+                         "type": "object",
+@@ -74,29 +72,25 @@
+                             "candidate_id": {
+                                 "type": "string",
+                                 "description": (
+-                                    "Unique snake_case ID for one visual appearance"
++                                    "Unique snake_case ID for one candidate category"
+                                 ),
+                                 "minLength": 1,
+                             },
+                             "target_key": {
+                                 "type": "string",
+                                 "description": (
+-                                    "Requested semantic target in snake_case"
++                                    "Requested semantic target in snake_case, "
++                                    "including distinguishing relations"
+                                 ),
+                                 "minLength": 1,
+                             },
+                             "prompt": {
+                                 "type": "string",
+                                 "description": (
+-                                    "English SAM3 prompt describing only this "
+-                                    "candidate using its visible physical category "
+-                                    "and discriminative color, shape, material, cap, "
+-                                    "label, or pattern. If a visible spatial relation "
+-                                    "from the request identifies the intended "
+-                                    "instance, include that relation and reference "
+-                                    "object. Exclude coordinates, unsupported "
+-                                    "semantic identities, and irrelevant scene "
+-                                    "details."
++                                    "Short English object category for SAM3, "
++                                    "such as 'bowl' or 'cookie box'. Exclude "
++                                    "color qualifiers, spatial relations, "
++                                    "reference objects, and coordinates."
+                                 ),
+                                 "minLength": 1,
+                             },
+@@ -123,6 +117,11 @@
+         except Exception as error:
+             self.last_error = f"{type(error).__name__}: {error}"
+             raise
++        if segmentation is self._shown:
++            return SubagentToolResult(
++                text="These categories have already been segmented on the same camera views. "
++                     "Use the earlier labeled overlays. If they do not establish the target, report it as unlocated."
++            )
+         summary = _segmentation_summary(segmentation)
+         content = []
+         for view_name, image_data_url in _render_overlays(segmentation):
+@@ -132,13 +131,16 @@
+                     ImageContent(image_data_url, detail="high"),
+                 )
+             )
+-        return SubagentToolResult(
++        result = SubagentToolResult(
+             text=json.dumps(summary, ensure_ascii=False),
+             content=tuple(content),
+         )
++        self._shown = segmentation
++        return result
+ 
+     def reset(self) -> None:
+         self.last_error = None
++        self._shown = None
+ 
+ 
+ def _segmentation_summary(
+--- a/external_model_server/sam3_server.py
++++ b/external_model_server/sam3_server.py
+@@ -85,9 +85,14 @@
+             for views, object_keys, prompts, max_instances in parsed
+             for rgb, view_name in views
+         ]
+-        results = self.backend.segment_views_batched(batched_views)
+-        if len(results) != len(batched_views):
+-            raise RuntimeError("SAM3 backend returned a mismatched number of view results")
++        view_batch_size = self.config.get("max_views_per_forward") or len(batched_views)
++        results = []
++        for offset in range(0, len(batched_views), view_batch_size):
++            view_batch = batched_views[offset : offset + view_batch_size]
++            batch_results = self.backend.segment_views_batched(view_batch)
++            if len(batch_results) != len(view_batch):
++                raise RuntimeError("SAM3 backend returned a mismatched number of view results")
++            results.extend(batch_results)
+ 
+         response: list[dict[str, Any]] = []
+         result_offset = 0
+@@ -168,6 +173,8 @@
+     parser.add_argument("--warmup-prompt", default="object")
+     parser.add_argument("--no-warmup", action="store_true")
+     parser.add_argument("--max-batch-size", type=_positive_int, default=1)
++    parser.add_argument("--max-views-per-forward", type=_positive_int,
++                        help="Limit the number of views processed together to reduce peak memory.")
+     parser.add_argument("--batch-wait-ms", type=_non_negative_float, default=0)
+     add_runtime_arguments(parser)
+     return parser
+@@ -187,6 +194,7 @@
+         "resolution": args.resolution,
+         "warmup": not args.no_warmup,
+         "warmup_prompt": args.warmup_prompt,
++        "max_views_per_forward": args.max_views_per_forward,
+     }
+     service = SAM3InferenceService(config)
+     ModelServerRuntime(
+--- a/robot/mujoco_simulation/scene_io.py
++++ b/robot/mujoco_simulation/scene_io.py
+@@ -5,6 +5,7 @@
+ import json
+ import re
+ from pathlib import Path
++from tempfile import NamedTemporaryFile
+ from typing import Any
+ 
+ _FENCE_OPEN = "```json"
+@@ -53,7 +54,16 @@
+         "Controller may have updated the file after the action.\n\n"
+         f"{_FENCE_OPEN}\n{state_json}\n{_FENCE_CLOSE}\n"
+     )
+-    path.write_text(content, encoding="utf-8")
++    temporary = None
++    try:
++        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
++                                prefix=f".{path.name}.", delete=False) as stream:
++            temporary = Path(stream.name)
++            stream.write(content)
++        temporary.replace(path)
++    finally:
++        if temporary is not None:
++            temporary.unlink(missing_ok=True)
+ 
+ 
+ def merge_robot_state_doc(
+--- a/robot/vla/mujoco_policy_executor.py
++++ b/robot/vla/mujoco_policy_executor.py
+@@ -37,6 +37,7 @@
+         self.resize_size = int(self.config.get("resize_size", 224))
+         self.replan_steps = max(1, int(self.config.get("replan_steps", 5)))
+         self.stop_on_success = bool(self.config.get("stop_on_success", True))
++        self.publish_observation = bool(self.config.get("publish_observation", True))
+ 
+     def execute(
+         self,
+@@ -105,7 +106,7 @@
+                         )
+                     _, _, done, _ = self._environment.step(
+                         action,
+-                        publish_observation=True,
++                        publish_observation=self.publish_observation,
+                     )
+                     action_count += 1
+                     # Remember the gripper command VLA last issued so a
+--- a/scripts/Libero_eval/eval_libero_agent.py
++++ b/scripts/Libero_eval/eval_libero_agent.py
+@@ -174,11 +174,30 @@
+         "driver_config_path": _display_path(driver_config_path),
+         "driver_config_sha256": _sha256_file(driver_config_path),
+     }
++    if args.initial_states_file:
++        stable_plan["initial_states_sha256"] = _sha256_file(args.initial_states_file)
++    agent_config = _resolve_path(args.agent_config) if args.agent_config else None
++    agent_config_sha256 = _sha256_file(agent_config) if agent_config and agent_config.is_file() else None
++    timing = {
++        "protocol": "environment_ready_to_terminal_v1",
++        "episode_timeout_s": args.episode_timeout_s,
++        "max_steps": args.max_steps,
++        "num_steps_wait": args.num_steps_wait,
++        "max_agent_feedback_rounds": args.max_agent_feedback_rounds,
++        "workers": args.workers,
++        "watchdog_poll_interval_s": args.watchdog_poll_interval_s,
++        "poll_interval_s": args.poll_interval_s,
++        "record_video": args.record_video,
++        "stream": args.stream,
++    }
+     plan_path = output_dir / "evaluation_plan.json"
+     if args.resume and plan_path.exists():
+         existing = _load_json(plan_path)
+         previous = {key: existing.get(key) for key in stable_plan}
+-        if previous != stable_plan:
++        if (previous != stable_plan
++                or existing.get("initial_states_sha256") != stable_plan.get("initial_states_sha256")
++                or existing.get("agent_config_sha256", agent_config_sha256) != agent_config_sha256
++                or existing.get("timing", timing) != timing):
+             raise ValueError(
+                 "resume arguments, policy backend, or profile do not match "
+                 "evaluation_plan.json; use the original settings or a new output directory"
+@@ -188,6 +207,8 @@
+         {
+             "schema_version": "Emerge.libero_evaluation_plan.v1",
+             "updated_at": _utc_now(),
++            "timing": timing,
++            "agent_config_sha256": agent_config_sha256,
+             **stable_plan,
+         },
+     )
+@@ -276,6 +297,7 @@
+     trials_per_task: int,
+     start_trial: int,
+     seed: int,
++    initial_states_by_task: dict[str, Any] | None = None,
+ ) -> list[dict[str, Any]]:
+     benchmark, get_libero_path = _load_benchmark_api()
+     benchmark_dict = benchmark.get_benchmark_dict()
+@@ -288,6 +310,11 @@
+         for task_id in task_ids:
+             task = suite.get_task(task_id)
+             initial_states = np.asarray(suite.get_task_init_states(task_id))
++            if initial_states_by_task is not None:
++                custom = np.asarray(initial_states_by_task.get(suite_name, {}).get(str(task_id), []), dtype=float)
++                if custom.ndim != 2 or custom.shape[1:] != initial_states.shape[1:] or not np.isfinite(custom).all():
++                    raise ValueError(f"invalid custom initial states for {suite_name} task {task_id}")
++                initial_states = custom
+             if end_trial > len(initial_states):
+                 raise ValueError(
+                     f"{suite_name} task {task_id} only has {len(initial_states)} "
+@@ -457,7 +484,8 @@
+         required.append((WAM_SERVICE, dict(config.get("wam", {}).get("discovery", {}))))
+     if args.policy_backend == "vla" and not args.skip_policy_server_check:
+         required.append((OPENPI, dict(config.get("vla", {}).get("discovery", {}))))
+-    required.extend(((VGGT, {}), (SAM3, {})))
++    perception_discovery = dict(config.get("perception_discovery", {}))
++    required.extend(((VGGT, perception_discovery), (SAM3, perception_discovery)))
+     for expectation, discovery_config in required:
+         try:
+             discovery = ServiceDiscovery(DiscoveryConfig(**discovery_config))
+@@ -853,6 +881,8 @@
+     agent_log_path = attempt_dir / "agent.log"
+     started_at = _utc_now()
+     start_time = time.monotonic()
++    rollout_started = None
++    rollout_duration_s = None
+     watchdog: subprocess.Popen | None = None
+     agent: subprocess.Popen | None = None
+     success = False
+@@ -898,6 +928,7 @@
+             poll_interval_s=args.poll_interval_s,
+         )
+ 
++        rollout_started = time.monotonic()
+         session_id = (
+             f"cli:libero-eval-{spec['suite']}-{spec['task_id']}-{spec['trial']}-{spec['seed']}"
+         )
+@@ -993,6 +1024,8 @@
+         status = _read_status(status_path)
+         termination_reason = f"infrastructure_error:{type(exc).__name__}:{exc}"
+     finally:
++        if rollout_started is not None:
++            rollout_duration_s = round(time.monotonic() - rollout_started, 3)
+         _terminate_tracked_process(agent)
+         _terminate_tracked_process(watchdog)
+         agent_log.close()
+@@ -1012,6 +1045,9 @@
+         "trial": spec["trial"],
+         "seed": spec["seed"],
+         "instruction": spec["instruction"],
++        "initial_state_sha256": hashlib.sha256(
++            json.dumps(spec["initial_state"], separators=(",", ":"), allow_nan=False).encode()
++        ).hexdigest(),
+         "policy_backend": args.policy_backend,
+         "wam_conditioning_mode": (
+             args.wam_conditioning_mode if args.policy_backend == "wam" else None
+@@ -1026,6 +1062,8 @@
+         "agent_feedback_rounds": agent_feedback_rounds,
+         "agent_runs_dir": str(attempt_dir / "agent_runs"),
+         "duration_s": round(time.monotonic() - start_time, 3),
++        "rollout_duration_s": rollout_duration_s,
++        "time_to_success_s": rollout_duration_s if success else None,
+         "started_at": started_at,
+         "finished_at": _utc_now(),
+         "attempt_dir": str(attempt_dir),
+@@ -1173,6 +1211,8 @@
+     )
+     parser.add_argument("--trials-per-task", type=int, default=1)
+     parser.add_argument("--start-trial", type=int, default=0)
++    parser.add_argument("--initial-states-file", type=Path,
++                        help="JSON mapping suite and task id to fixed MuJoCo initial states.")
+     parser.add_argument(
+         "--workers",
+         type=int,
+@@ -1311,12 +1351,19 @@
+         suite_names = _suite_names(raw_suites, full=args.full)
+         task_ids_text = "all" if args.full else args.task_ids
+         trials_per_task = 50 if args.full else args.trials_per_task
++        custom_states = None
++        if args.initial_states_file:
++            args.initial_states_file = args.initial_states_file.resolve()
++            custom_states = _load_json(args.initial_states_file)
++            if not custom_states or not all(isinstance(value, dict) for value in custom_states.values()):
++                raise ValueError(f"invalid initial state file: {args.initial_states_file}")
+         specs = _build_episode_specs(
+             suite_names=suite_names,
+             task_ids_text=task_ids_text,
+             trials_per_task=trials_per_task,
+             start_trial=args.start_trial,
+             seed=args.seed,
++            initial_states_by_task=custom_states,
+         )
+         profile_path = _policy_profile_path(
+             base_driver_config,

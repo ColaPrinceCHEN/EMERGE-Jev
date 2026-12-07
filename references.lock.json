@@ -1,0 +1,38 @@
+{
+  "schema_version": "emerge_jev.references.v1",
+  "algorithm_reference": {
+    "project": "OpenRLCD",
+    "commit": "22db40ad3333f5cf0bc5139097da70e0f8c05018",
+    "path": "openjev_rlcd/estimators.py"
+  },
+  "repositories": {
+    "EMERGE-Policy": {
+      "url": "https://github.com/EMERGE-Policy/EMERGE-Policy.git",
+      "commit": "d6d0a2e2016ce363be8a9c5352c849a161291aef",
+      "path": "third_party/EMERGE-Policy",
+      "sparse_checkout": false,
+      "submodules_initialized": false
+    },
+    "OpenRLCD": {
+      "url": "https://github.com/ZimmyGao/openjev-rlcd.git",
+      "commit": "5859d2b893314fb3581f06e4e36c303e372b3f48",
+      "path": "third_party/OpenRLCD",
+      "sparse_checkout": false,
+      "submodules_initialized": false
+    },
+    "JevAgentHarness": {
+      "url": "https://github.com/JevAgentHarness/JevAgentHarness.git",
+      "commit": "f2932199e1ef1d9f089b51d39430c87be0f560b5",
+      "path": "third_party/JevAgentHarness",
+      "sparse_checkout": false,
+      "submodules_initialized": false
+    },
+    "JevHarness": {
+      "url": "https://github.com/TianyuCodings/JevHarness.git",
+      "commit": "d7676033c34c0e5636829b769d3641a2e61580f1",
+      "path": "third_party/JevHarness",
+      "sparse_checkout": "true",
+      "submodules_initialized": false
+    }
+  }
+}

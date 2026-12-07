@@ -1,0 +1,138 @@
+# EMERGE-Jev
+
+**A trainable decision model for closed-loop robot manipulation.**
+
+EMERGE-Jev uses a Qwen3-based decision model to score task completion,
+recovery, and skill selection. The harness turns the selected skill into
+a tool call. OpenPI π0.5 predicts the low-level robot actions.
+
+[LIBERO-40 checkpoint](https://huggingface.co/ColaPrince/EMERGE-Jev-LIBERO40)
+· [EMERGE-Policy](https://github.com/EMERGE-Policy/EMERGE-Policy)
+· [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO)
+
+```mermaid
+flowchart LR
+    O[Instruction, observations, and tool feedback] --> J[Jev decision model]
+    J --> H[Harness]
+    H --> T[Perception and verification tools]
+    H --> P[OpenPI π0.5]
+    T --> O
+    P --> E[LIBERO environment]
+    E --> O
+```
+
+## Quick start
+
+Use Python 3.11 and install a PyTorch build appropriate for your GPU.
+The decision service can run independently of the robot runtime.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[model]' huggingface_hub
+python -m emerge_jev validate-data --input examples/format-only.jsonl
+```
+
+Download the **25,854-step Stage 1** checkpoint with an account that has
+access to the model repository. The script below also writes a local
+inference configuration from the checkpoint metadata.
+
+```bash
+hf auth login
+python - <<'PY'
+import json
+from pathlib import Path
+
+from huggingface_hub import snapshot_download
+
+checkpoint = Path(snapshot_download(
+    "ColaPrince/EMERGE-Jev-LIBERO40",
+    local_dir="checkpoints/emerge-jev-libero40",
+)).resolve()
+metadata = json.loads((checkpoint / "jevlocal.json").read_text())
+config = Path("artifacts/serve-libero40.json")
+config.parent.mkdir(exist_ok=True)
+config.write_text(json.dumps({
+    **metadata["network"], "checkpoint": str(checkpoint),
+}, indent=2) + "\n")
+PY
+
+CUDA_VISIBLE_DEVICES=0 python -m emerge_jev serve \
+  --config artifacts/serve-libero40.json --device cuda:0 --port 8231
+```
+
+From another terminal, submit one decision. The response includes the
+selected option and a probability for each candidate.
+
+```bash
+curl --fail -H 'Content-Type: application/json' \
+  --data @examples/decision.json http://127.0.0.1:8231/decide
+```
+
+## Training
+
+The trainer supports direct supervised decisions, rationale-based Stage 1
+training, and Stage 2 RLCD. Start from the labeled decision format shown
+in `examples/format-only.jsonl`. Create train and validation splits by
+episode to keep their decision records separate.
+
+```bash
+hf download Qwen/Qwen3-1.7B --local-dir checkpoints/Qwen3-1.7B
+python -m emerge_jev split --input data/labeled.jsonl --out data/decisions --seed 7
+CUDA_VISIBLE_DEVICES=0 python -m emerge_jev fit \
+  --config configs/train-stage1.json --device cuda:0
+```
+
+`configs/train-stage1.json` is a short training example. Adjust its base
+model path, split paths, and training budget for your experiment.
+One training example is a typed decision with an observed state, a question,
+legal candidates, and a label or target distribution.
+
+## LIBERO evaluation
+
+Use separate environments for the Jev model, EMERGE simulation, and OpenPI
+policy services. The pinned upstream sources and the local runtime patches
+can be installed with the following command.
+
+```bash
+python scripts/fetch_reference_sources.py
+python scripts/configure_machine.py --env-root /path/to/envs \
+  --model-root /path/to/checkpoints --data-root /path/to/data
+```
+
+Install the simulator and policy environments following the upstream
+EMERGE-Policy setup. Use `requirements-runtime.txt` and
+`requirements-benchmarks.txt` for the additional benchmark dependencies.
+Provide the official LIBERO assets, the `pi05_libero` checkpoint, and
+the perception and verification services required by the selected
+Agent configuration.
+
+`scripts/run_libero_series.sh` wraps the LIBERO, LIBERO-Plus, and
+LIBERO-Pro runners. Try an official initial state with a dry run to verify
+the task and resource configuration.
+
+```bash
+bash scripts/run_libero_series.sh libero \
+  --suite libero_spatial --task-ids 0 --trials-per-task 1 --seed 7 \
+  --output-dir artifacts/libero-smoke --dry-run
+```
+
+For a full rollout, configure the model service discovery and an EMERGE
+Agent config for the target host. `scripts/evaluate_libero_checkpoints.py`
+accepts a training run, a checkpoint, an Agent config, and a profile.
+The `libero40` profile covers Spatial, Object, Goal, and Long.
+The evaluator writes official task success, wall-clock rollout time, and
+action steps for each episode.
+
+## Project layout
+
+| Path | Purpose |
+| --- | --- |
+| `src/emerge_jev/jevlocal` | Decision model, training, calibration, and HTTP service |
+| `src/emerge_jev/decision` | Harness state, decisions, and skill binding |
+| `src/emerge_jev/integration` | EMERGE runtime integration |
+| `src/emerge_jev/benchmarks` | Benchmark adapters and recovery experiments |
+| `configs`, `scripts`, `tests` | Experiment settings, launchers, and regression tests |
+
+See [Third-party notices](THIRD_PARTY_NOTICES.md) for the upstream
+runtime, algorithms, and dependencies used in this project.

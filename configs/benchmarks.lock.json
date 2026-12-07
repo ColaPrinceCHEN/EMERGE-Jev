@@ -1,0 +1,57 @@
+{
+  "schema_version": "emerge_jev.benchmark_resources.v1",
+  "scope": "LIBERO, LIBERO-Plus, LIBERO-Pro 1.x evaluation resources; no Plus training demonstrations",
+  "libero_demonstrations": {
+    "repo": "lerobot/libero",
+    "revision": "a1aaacb7f6cd6ee5fb43120f673cebb0cfea7dd4",
+    "path": "data/libero",
+    "format": "LeRobot v3.0",
+    "source_files": 457,
+    "tasks": 40,
+    "episodes": 1693,
+    "frames": 273465
+  },
+  "libero_source": {
+    "path": "third_party/LIBERO",
+    "repository": "https://github.com/Lifelong-Robot-Learning/LIBERO",
+    "revision": "8f1084e3132a39270c3a13ebe37270a43ece2a01",
+    "existing_local_modifications": {
+      "libero/libero/benchmark/__init__.py": {
+        "sha256": "9c07414d4c75f5de50d9c8b3fefbda81ae72b3eae158c1af1d115e77063efd18",
+        "preserved": true
+      }
+    }
+  },
+  "libero_plus_source": {
+    "repository": "https://github.com/sylvestf/LIBERO-plus",
+    "revision": "4976dc30028e805ff8094b55501d532c48fec182",
+    "path": "third_party/EMERGE-Policy/third_party/libero_plus"
+  },
+  "libero_plus_assets": {
+    "repo": "Sylvest/LIBERO-plus",
+    "revision": "dd2bd61b7d9a6fef1abc52d606e983b41886a149",
+    "file": "assets.zip",
+    "bytes": 6395849578,
+    "sha256": "96764a4bfbdaea98d4411598caeab235458318fe0f549611b93d1a323027b3cf",
+    "archive_directory": "data/benchmarks/libero-plus-download",
+    "assets_directory": "data/benchmarks/libero-plus-assets"
+  },
+  "libero_pro_source": {
+    "repository": "https://github.com/Zxy-MLlab/LIBERO-PRO",
+    "revision": "eafdb809426b13153aa1e4c42d6601844217dfec",
+    "path": "third_party/EMERGE-Policy/third_party/libero_pro"
+  },
+  "libero_pro_data": {
+    "repo": "zhouxueyang/LIBERO-Pro",
+    "revision": "c86fc3b8293185a6f373677018ff3e37f8391602",
+    "source_files": 676,
+    "path": "data/benchmarks/libero-pro-data",
+    "environment_dimension": "Locally generated with official perturbation and state generators, four parallel suites, image rendering disabled during state generation; provenance in the generated manifest"
+  },
+  "imagemagick": {
+    "repository": "https://github.com/EMERGE-Policy/imagemagick_env",
+    "revision": "f8278e6dfe9f1d4f602746a2cf72c842aec1295e",
+    "version": "7.1.2",
+    "path": "third_party/EMERGE-Policy/third_party/imagemagick_env/.env"
+  }
+}

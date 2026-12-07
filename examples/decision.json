@@ -1,0 +1,22 @@
+{
+  "state": {
+    "instruction": "open the drawer",
+    "last_execution": "handle localization failed"
+  },
+  "question": "Which bound request should execute next?",
+  "candidates": [
+    {
+      "id": "observe",
+      "description": "Read the latest state"
+    },
+    {
+      "id": "object_location",
+      "description": "Re-localize the handle"
+    },
+    {
+      "id": "execute_policy",
+      "description": "Execute policy",
+      "legal": false
+    }
+  ]
+}

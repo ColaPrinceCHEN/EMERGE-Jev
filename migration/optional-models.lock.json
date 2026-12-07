@@ -1,0 +1,14 @@
+{
+  "facebook/VGGT-1B": {
+    "revision": "860abec7937da0a4c03c41d3c269c366e82abdf9",
+    "file": "model.pt",
+    "bytes": 5026874952,
+    "sha256": "d15bf50a8615c8225ed48b51ea5cac673d82442ec0309036df555a053253afe0"
+  },
+  "facebook/sam3": {
+    "revision": "3c879f39826c281e95690f02c7821c4de09afae7",
+    "file": "sam3.pt",
+    "bytes": 3450062241,
+    "sha256": "9999e2341ceef5e136daa386eecb55cb414446a00ac2b55eb2dfd2f7c3cf8c9e"
+  }
+}

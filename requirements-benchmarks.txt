@@ -1,0 +1,16 @@
+# Overlay on the existing EmergePolicy environment; the Qwen env is separate.
+numpy>=1.26,<2
+robosuite==1.5.2
+mujoco==3.9.0
+bddl==1.0.1
+gym==0.25.2
+h5py>=3.10,<4
+pyarrow>=17,<25
+imageio>=2.35,<3
+imageio-ffmpeg>=0.5,<1
+opencv-python>=4.9,<4.12
+easydict>=1.9
+wand>=0.6,<1
+scikit-image>=0.22,<0.26
+scipy>=1.11,<2
+PyYAML>=6,<7

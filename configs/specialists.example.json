@@ -1,0 +1,20 @@
+{
+  "mode": "active",
+  "endpoint": "http://127.0.0.1:8231",
+  "timeout": 60,
+  "completion_threshold": 0.95,
+  "recovery_threshold": 0.8,
+  "acceptance_threshold": 0.8,
+  "max_iterations": 40,
+  "max_observation_repeats": 3,
+  "chunk_steps": 32,
+  "policy_backend": "vla",
+  "specialists": {
+    "task_verification": {
+      "endpoint": "http://127.0.0.1:8240/verify",
+      "description": "Local visual task verifier",
+      "timeout": 30
+    }
+  },
+  "planner_on_low_confidence": false
+}

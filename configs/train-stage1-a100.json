@@ -1,0 +1,26 @@
+{
+  "train": "data/decisions/train.jsonl",
+  "dev": "data/decisions/dev.jsonl",
+  "out": "artifacts/stage1-qwen3-1.7b-a100",
+  "network": {
+    "model_path": "checkpoints/Qwen3-1.7B",
+    "mode": "rationale",
+    "readout": "single",
+    "rationales": 2,
+    "max_new_tokens": 128,
+    "max_context_tokens": 2048,
+    "device": "cuda:0",
+    "dtype": "float32"
+  },
+  "mode": "stage1",
+  "steps": 400,
+  "batch_size": 4,
+  "learning_rate": 1e-05,
+  "grad_clip": 1.0,
+  "seed": 42,
+  "sf_coef": 0.3,
+  "kl_beta": 0.04,
+  "diversity_weight": 0.0,
+  "eval_every": 100,
+  "save_every": 100
+}

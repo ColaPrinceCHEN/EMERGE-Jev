@@ -1,0 +1,10 @@
+{
+  "model_path": "checkpoints/Qwen3-1.7B",
+  "mode": "direct",
+  "readout": "single",
+  "rationales": 4,
+  "max_new_tokens": 128,
+  "max_context_tokens": 4096,
+  "device": "cpu",
+  "dtype": "float32"
+}

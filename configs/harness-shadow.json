@@ -1,0 +1,13 @@
+{
+  "mode": "shadow",
+  "endpoint": "http://127.0.0.1:8231",
+  "timeout": 60,
+  "completion_threshold": 0.95,
+  "recovery_threshold": 0.8,
+  "acceptance_threshold": 0.8,
+  "max_iterations": 40,
+  "max_observation_repeats": 3,
+  "chunk_steps": 32,
+  "policy_backend": "vla",
+  "planner_on_low_confidence": false
+}

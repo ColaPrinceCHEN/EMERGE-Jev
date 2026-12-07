@@ -1,0 +1,37 @@
+{
+  "suites": {
+    "libero_spatial": {"tasks": 10, "max_action_steps": 220},
+    "libero_object": {"tasks": 10, "max_action_steps": 280},
+    "libero_goal": {"tasks": 10, "max_action_steps": 300},
+    "libero_10": {"tasks": 10, "max_action_steps": 520},
+    "libero_90": {"tasks": 90, "max_action_steps": 400}
+  },
+  "profiles": {
+    "libero130": ["libero_spatial", "libero_object", "libero_goal", "libero_10", "libero_90"],
+    "libero40": ["libero_spatial", "libero_object", "libero_goal", "libero_10"]
+  },
+  "collection": {
+    "original_expert_candidates_per_task": 50,
+    "training_trajectories_per_task": 50,
+    "validation_rollouts_per_task": 10,
+    "train_initial_states": "official_teleop_demonstrations_and_disjoint_on_policy_rollouts",
+    "validation_initial_states": "independently_generated_disjoint_from_training_and_official_test",
+    "label_sources": {
+      "completion": "official_success",
+      "recovery": "teacher_agent",
+      "skill_selection": "teacher_agent"
+    }
+  },
+  "training": {
+    "stage1_template": "configs/train-stage1-a100.json",
+    "initial_equivalent_passes": 3,
+    "global_batch_size": 4,
+    "seeds": [7, 42, 123]
+  },
+  "evaluation": {
+    "start_trial": 0,
+    "rollouts_per_task_per_seed": 50,
+    "settle_steps": 10,
+    "seeds": [7, 42, 123]
+  }
+}

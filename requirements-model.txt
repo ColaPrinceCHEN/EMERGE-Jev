@@ -1,0 +1,4 @@
+torch>=2.5
+transformers>=4.51,<5
+safetensors>=0.4
+httpx>=0.28,<1

@@ -1,0 +1,99 @@
+{
+  "created_utc": "2026-11-20T12:01:41.509055+00:00",
+  "code_only": true,
+  "git_history_included": false,
+  "models_included": false,
+  "datasets_included": false,
+  "environments_included": false,
+  "repositories": [
+    {
+      "name": "EMERGE-Policy",
+      "url": "https://github.com/EMERGE-Policy/EMERGE-Policy.git",
+      "commit": "d6d0a2e2016ce363be8a9c5352c849a161291aef",
+      "bundle_path": "third_party/EMERGE-Policy",
+      "included_files": 233,
+      "tracked_worktree_changes": []
+    },
+    {
+      "name": "OpenRLCD",
+      "url": "https://github.com/ZimmyGao/openjev-rlcd.git",
+      "commit": "5859d2b893314fb3581f06e4e36c303e372b3f48",
+      "bundle_path": "third_party/OpenRLCD",
+      "included_files": 54,
+      "tracked_worktree_changes": []
+    },
+    {
+      "name": "JevAgentHarness",
+      "url": "https://github.com/JevAgentHarness/JevAgentHarness.git",
+      "commit": "f2932199e1ef1d9f089b51d39430c87be0f560b5",
+      "bundle_path": "third_party/JevAgentHarness",
+      "included_files": 891,
+      "tracked_worktree_changes": []
+    },
+    {
+      "name": "JevHarness",
+      "url": "https://github.com/TianyuCodings/JevHarness.git",
+      "commit": "d7676033c34c0e5636829b769d3641a2e61580f1",
+      "bundle_path": "third_party/JevHarness",
+      "included_files": 63,
+      "tracked_worktree_changes": []
+    },
+    {
+      "name": "openpi",
+      "url": "https://github.com/Physical-Intelligence/openpi.git",
+      "commit": "215abfb217dbac7d5f1273282331b9b1866c0479",
+      "bundle_path": "third_party/EMERGE-Policy/third_party/openpi",
+      "included_files": 140,
+      "tracked_worktree_changes": []
+    },
+    {
+      "name": "libero_plus",
+      "url": "https://github.com/sylvestf/LIBERO-plus",
+      "commit": "4976dc30028e805ff8094b55501d532c48fec182",
+      "bundle_path": "third_party/EMERGE-Policy/third_party/libero_plus",
+      "included_files": 165,
+      "tracked_worktree_changes": []
+    },
+    {
+      "name": "libero_pro",
+      "url": "https://github.com/Zxy-MLlab/LIBERO-PRO",
+      "commit": "eafdb809426b13153aa1e4c42d6601844217dfec",
+      "bundle_path": "third_party/EMERGE-Policy/third_party/libero_pro",
+      "included_files": 156,
+      "tracked_worktree_changes": []
+    },
+    {
+      "name": "imagemagick_env",
+      "url": "https://github.com/EMERGE-Policy/imagemagick_env",
+      "commit": "f8278e6dfe9f1d4f602746a2cf72c842aec1295e",
+      "bundle_path": "third_party/EMERGE-Policy/third_party/imagemagick_env",
+      "included_files": 5,
+      "tracked_worktree_changes": []
+    },
+    {
+      "name": "LIBERO",
+      "url": "https://github.com/Lifelong-Robot-Learning/LIBERO",
+      "commit": "8f1084e3132a39270c3a13ebe37270a43ece2a01",
+      "bundle_path": "third_party/LIBERO",
+      "included_files": 139,
+      "tracked_worktree_changes": [
+        " M libero/libero/benchmark/__init__.py"
+      ]
+    }
+  ],
+  "optional_repositories": [
+    {
+      "name": "vggt",
+      "url": "https://github.com/facebookresearch/vggt.git",
+      "commit": "a288dd0f14786c93483e45524328726ab7b1b4ce",
+      "bundle_path": "third_party/EMERGE-Policy/third_party/vggt"
+    },
+    {
+      "name": "sam3",
+      "url": "https://github.com/facebookresearch/sam3.git",
+      "commit": "402a0275f6e4648f5a35bbdeeda017467c1099d0",
+      "bundle_path": "third_party/EMERGE-Policy/third_party/sam3"
+    }
+  ],
+  "training_started": false
+}
