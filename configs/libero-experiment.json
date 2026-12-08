@@ -8,7 +8,8 @@
   },
   "profiles": {
     "libero130": ["libero_spatial", "libero_object", "libero_goal", "libero_10", "libero_90"],
-    "libero40": ["libero_spatial", "libero_object", "libero_goal", "libero_10"]
+    "libero40": ["libero_spatial", "libero_object", "libero_goal", "libero_10"],
+    "libero90": ["libero_90"]
   },
   "collection": {
     "original_expert_candidates_per_task": 50,

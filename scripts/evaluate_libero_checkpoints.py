@@ -311,8 +311,8 @@ def main():
                         help="Override free memory required on the first GPU when it runs only OpenPI.")
     parser.add_argument("--checkpoint", type=Path, help="Evaluate a saved checkpoint immediately.")
     parser.add_argument("--output-dir", type=Path)
-    parser.add_argument("--profile", choices=("libero40", "libero130"), default="libero40",
-                        help="Choose the four-suite benchmark or include the 90 additional tasks.")
+    parser.add_argument("--profile", choices=("libero40", "libero90", "libero130"), default="libero40",
+                        help="Choose the four standard suites, LIBERO-90, or all 130 tasks.")
     parser.add_argument("--task", action="append", nargs=2, metavar=("SUITE", "IDS"),
                         help="Select comma-separated task IDs or 'all', once per suite.")
     parser.add_argument("--record-video", action="store_true", help="Save a video for each LIBERO episode.")

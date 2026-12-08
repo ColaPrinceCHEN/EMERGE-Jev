@@ -121,7 +121,7 @@ def interrupted_trace(target, episode, scene_id, spec, manager, demo, trial, poi
     write_jsonl(target, events)
 
 
-def formal_traces(args, spec, suite, config, workspace, excluded):
+def formal_traces(args, spec, suite, config, workspace, excluded, phase="all"):
     from robot.mujoco_simulation.mujoco_env import MujocoEnvManager
 
     demo_path = args.raw / suite.get_task_demonstration(spec["task_id"])
@@ -143,25 +143,29 @@ def formal_traces(args, spec, suite, config, workspace, excluded):
         manager = MujocoEnvManager(libero_config=config, camera_config=CAMERAS, workspace=workspace)
         try:
             manager.create()
-            # Validate on the ten independent demonstrations withheld before selecting training rollouts.
-            for index in range(10):
-                key, scene = eligible[40 + index]
-                episode = f"{prefix}:expert:{key}"
-                expert_trace(args.output / "traces-dev" / f"{episode}.jsonl", episode, scene, spec,
-                             manager, demos[key], 3, args.chunk_steps, convention)
-            for index in range(40):
+            if phase != "remaining":
+                for index in range(40, 50):
+                    key, scene = eligible[index]
+                    identity = key if phase == "all" else f"demo_{index}"
+                    episode = f"{prefix}:expert:{identity}"
+                    expert_trace(args.output / "traces-dev" / f"{episode}.jsonl", episode, scene, spec,
+                                 manager, demos[key], 3, args.chunk_steps, convention)
+            indices = {"all": range(40), "bootstrap": range(1), "remaining": range(1, 40)}[phase]
+            for index in indices:
                 key, scene = eligible[index]
-                episode = f"{prefix}:expert:{key}"
+                identity = key if phase == "all" else f"demo_{index}"
+                episode = f"{prefix}:expert:{identity}"
                 expert_trace(args.output / "traces-train" / f"{episode}.jsonl", episode, scene, spec,
                              manager, demos[key], args.points, args.chunk_steps, convention)
-            for index in range(10):
-                key, scene = eligible[index * 4]
-                episode = f"{prefix}:interrupted:{index:02d}"
-                interrupted_trace(args.output / "traces-train" / f"{episode}.jsonl", episode, scene, spec,
-                                  manager, demos[key], index, args.points, args.chunk_steps)
+            if phase != "bootstrap":
+                for index in range(10):
+                    key, scene = eligible[index * 4]
+                    episode = f"{prefix}:interrupted:{index:02d}"
+                    interrupted_trace(args.output / "traces-train" / f"{episode}.jsonl", episode, scene, spec,
+                                      manager, demos[key], index, args.points, args.chunk_steps)
         finally:
             manager.close()
-    print(f"{prefix}: 40 expert + 10 interrupted training rollouts; 10 held-out validation demos", flush=True)
+    print(f"{prefix}: formal replay phase {phase} complete", flush=True)
 
 
 def expert_traces(args, spec, suite, config, workspace, excluded):
@@ -252,7 +256,11 @@ def main():
     parser.add_argument("--points", type=int, default=10)
     parser.add_argument("--chunk-steps", type=int, default=32)
     parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--formal-bootstrap-first", action="store_true",
+                        help="Generate validation and one training demo per task before remaining traces")
     args = parser.parse_args()
+    if args.formal_bootstrap_first and args.source != "formal":
+        parser.error("--formal-bootstrap-first requires --source formal")
     if args.source == "expert" and args.split == "dev":
         parser.error("validation uses newly generated policy rollouts")
     if args.source != "formal" and (args.episodes_per_task is None or not 1 <= args.episodes_per_task <= 50):
@@ -271,22 +279,24 @@ def main():
         os.environ.setdefault("MPLCONFIGDIR", str(workspace / ".matplotlib"))
         base._prepare_libero_config(workspace, Path(driver["libero"]["libero_source_path"]))
         registry, get_path = base._load_benchmark_api()
-        for name in args.suite:
-            suite = registry.get_benchmark_dict()[name]()
-            for task_id in base.parse_task_ids(args.task_ids, task_count=suite.n_tasks):
-                spec = {"suite": name, "task_id": task_id, "instruction": suite.get_task(task_id).language}
-                config = dict(driver["libero"], bddl_root=get_path("bddl_files"),
-                              bddl_file_name=suite.get_task_bddl_file_path(task_id))
-                excluded = {initial_id(state) for state in suite.get_task_init_states(task_id)}
-                if args.source == "formal":
-                    formal_traces(args, spec, suite, config, workspace, excluded)
-                elif args.source == "expert":
-                    expert_traces(args, spec, suite, config, workspace, excluded)
-                else:
-                    demo_path = args.raw / suite.get_task_demonstration(task_id)
-                    with h5py.File(demo_path, "r") as file:
-                        excluded.update(initial_id(demo["states"][0]) for demo in file["data"].values())
-                    policy_traces(args, spec, config, workspace, excluded, driver["vla"], budgets[name]["max_action_steps"])
+        phases = ("bootstrap", "remaining") if args.formal_bootstrap_first else ("all",)
+        for phase in phases:
+            for name in args.suite:
+                suite = registry.get_benchmark_dict()[name]()
+                for task_id in base.parse_task_ids(args.task_ids, task_count=suite.n_tasks):
+                    spec = {"suite": name, "task_id": task_id, "instruction": suite.get_task(task_id).language}
+                    config = dict(driver["libero"], bddl_root=get_path("bddl_files"),
+                                  bddl_file_name=suite.get_task_bddl_file_path(task_id))
+                    excluded = {initial_id(state) for state in suite.get_task_init_states(task_id)}
+                    if args.source == "formal":
+                        formal_traces(args, spec, suite, config, workspace, excluded, phase)
+                    elif args.source == "expert":
+                        expert_traces(args, spec, suite, config, workspace, excluded)
+                    else:
+                        demo_path = args.raw / suite.get_task_demonstration(task_id)
+                        with h5py.File(demo_path, "r") as file:
+                            excluded.update(initial_id(demo["states"][0]) for demo in file["data"].values())
+                        policy_traces(args, spec, config, workspace, excluded, driver["vla"], budgets[name]["max_action_steps"])
 
 
 if __name__ == "__main__":

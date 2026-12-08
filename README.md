@@ -88,6 +88,38 @@ model path, split paths, and training budget for your experiment.
 One training example is a typed decision with an observed state, a question,
 legal candidates, and a label or target distribution.
 
+### Train Jev on LIBERO-90
+
+On a configured EMERGE-Jev server, select two physical GPU indices from
+`nvidia-smi`.
+
+```bash
+bash scripts/run_libero90_stage1.sh --gpus 2 6
+```
+
+The launcher downloads the pinned LIBERO-90 HDF5 demonstrations on the
+first run (about 66.7 GB), replays them on CPU, and annotates the Jev
+decisions with the local vision teacher. It starts Stage 1 with Qwen3-1.7B
+once the validation set and initial training decisions are ready. The
+remaining labels are added while the trainer runs. The run uses seed 7,
+a global batch size of 4, and three passes over the final decision stream.
+Each of the 90 tasks contributes 40 expert and 10 interrupted training
+trajectories plus 10 held-out expert validation trajectories.
+
+Use `--prepare-only` to build the dataset before the GPUs are available.
+On a fresh deployment, configure the simulator and Jev environments as
+shown below. Point `--teacher-root` and `--teacher-weights` at the local
+CPU llama-server setup and its two-line model and projector blob list.
+
+```bash
+bash scripts/run_libero90_stage1.sh --prepare-only
+tail -f artifacts/libero90-formal-online/labels.log
+```
+
+Training progress is written to `updates.jsonl` in the run directory.
+`artifacts/libero90-formal-online/latest-training-path.txt` records that
+directory, which contains the final `checkpoint/` after training.
+
 ## LIBERO evaluation
 
 Use separate environments for the Jev model, EMERGE simulation, and OpenPI
@@ -120,7 +152,8 @@ bash scripts/run_libero_series.sh libero \
 For a full rollout, configure the model service discovery and an EMERGE
 Agent config for the target host. `scripts/evaluate_libero_checkpoints.py`
 accepts a training run, a checkpoint, an Agent config, and a profile.
-The `libero40` profile covers Spatial, Object, Goal, and Long.
+The `libero40` profile covers Spatial, Object, Goal, and Long. The
+`libero90` profile evaluates the 90-task suite separately.
 The evaluator writes official task success, wall-clock rollout time, and
 action steps for each episode.
 

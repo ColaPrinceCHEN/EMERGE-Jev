@@ -100,7 +100,7 @@ def write_training_configs(protocol, profile, decisions, target):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--protocol", type=Path, default=ROOT / "configs/libero-experiment.json")
-    parser.add_argument("--profile", choices=("libero130", "libero40"), default="libero130")
+    parser.add_argument("--profile", choices=("libero130", "libero40", "libero90"), default="libero130")
     parser.add_argument("--seed", type=int, help="Plan a single paired training and evaluation seed")
     parser.add_argument("--decisions-dir", type=Path)
     parser.add_argument("--out", type=Path, help="New directory for generated training configs")

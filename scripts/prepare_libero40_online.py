@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Label the formal LIBERO-40 traces, publish immutable dev, and feed the training stream."""
+"""Label formal LIBERO traces, publish immutable dev, and feed the training stream."""
 
 import argparse
 from collections import defaultdict
@@ -70,17 +70,25 @@ def distributed_dev_order(rows):
     return [bucket[i] for i in range(max(map(len, ordered))) for bucket in ordered if i < len(bucket)]
 
 
-def prepare(root, address, workers):
+def prepare(root, address, workers, *, profile="libero40", raw_manifest=None, model_path=None):
     protocol = read_json(ROOT / "configs/libero-experiment.json")
-    suites = protocol["profiles"]["libero40"]
+    suites = protocol["profiles"][profile]
     tasks = [(suite, task) for suite in suites for task in range(protocol["suites"][suite]["tasks"])]
+    n_tasks = len(tasks)
+    n_dev = n_tasks * protocol["collection"]["validation_rollouts_per_task"]
+    n_train = n_tasks * protocol["collection"]["training_trajectories_per_task"]
     template = read_json(ROOT / protocol["training"]["stage1_template"])
+    if model_path is not None:
+        template["network"]["model_path"] = str(model_path)
     network = NetworkConfig(**template["network"])
     tokenizer = AutoTokenizer.from_pretrained(network.model_path, local_files_only=True)
     model_config = AutoConfig.from_pretrained(network.model_path, local_files_only=True)
     teacher_digest = file_hash(root / "teacher-weights.txt")
-    raw_manifest = Path(os.environ.get("EMERGE_DATA_ROOT", ROOT / "data")) / "libero40-raw/raw-manifest.json"
-    binding = {"profile": "libero40", "seed": 7, "teacher_digest": teacher_digest,
+    if raw_manifest is None:
+        machine = ROOT / "configs/machine-paths.json"
+        data = read_json(machine).get("EMERGE_DATA_ROOT", ROOT / "data") if machine.is_file() else ROOT / "data"
+        raw_manifest = Path(os.environ.get("EMERGE_DATA_ROOT", data)) / f"{profile}-raw/raw-manifest.json"
+    binding = {"profile": profile, "seed": 7, "teacher_digest": teacher_digest,
                "raw_manifest_sha256": file_hash(raw_manifest),
                "recipe": "40_expert_10_interrupted_train_10_heldout_expert_dev_v1"}
     binding_path = root / "dataset-binding.json"
@@ -110,7 +118,7 @@ def prepare(root, address, workers):
     if not db.exists():
         DecisionStream.create(db)
     stream = DecisionStream(db)
-    dev_path, config_path, ready = root / "dev.jsonl", root / "stage1-libero40-seed-7.json", root / "ready.json"
+    dev_path, config_path, ready = root / "dev.jsonl", root / f"stage1-{profile}-seed-7.json", root / "ready.json"
     full_report = root / "dataset-complete.json"
     if full_report.exists() and stream.status()[1]:
         print("Formal dataset is already complete.", flush=True)
@@ -125,12 +133,12 @@ def prepare(root, address, workers):
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         dev = []
-        report("validation_labels", 0, 400)
+        report("validation_labels", 0, n_dev)
         for count, rows in enumerate(pool.map(annotate, episode_ids(tasks, "dev", 40, 50)), 1):
             check_token_lengths(rows)
             dev.extend(rows)
             if count % 10 == 0:
-                report("validation_labels", count, 400)
+                report("validation_labels", count, n_dev)
         dev = distributed_dev_order(dev)
         if not dev_path.exists():
             write_jsonl(dev_path, dev)
@@ -138,12 +146,12 @@ def prepare(root, address, workers):
             raise ValueError("frozen validation data differs from the cached labels")
 
         warm = []
-        report("initial_training_labels", 0, 40)
+        report("initial_training_labels", 0, n_tasks)
         for count, rows in enumerate(pool.map(annotate, episode_ids(tasks, "train", 0, 1)), 1):
             check_token_lengths(rows)
             warm.extend(rows)
-            if count % 10 == 0:
-                report("initial_training_labels", count, 40)
+            if count % 10 == 0 or count == n_tasks:
+                report("initial_training_labels", count, n_tasks)
         warm_protocol = deepcopy(protocol)
         warm_protocol["collection"]["training_trajectories_per_task"] = 1
         summary = validate_decisions(warm_protocol, suites, {"train": warm, "dev": dev})
@@ -170,8 +178,8 @@ def prepare(root, address, workers):
             remaining.extend(episode_ids(tasks, "train", *split_bounds, source=source))
         full_train = list(warm)
         dev_states = {(row["state"]["suite"], row["state"]["task_id"], row["initial_state_id"]) for row in dev}
-        report("training_labels", 40, 2000)
-        for count, rows in enumerate(pool.map(annotate, remaining), 41):
+        report("training_labels", n_tasks, n_train)
+        for count, rows in enumerate(pool.map(annotate, remaining), n_tasks + 1):
             check_token_lengths(rows)
             if any((row["state"]["suite"], row["state"]["task_id"], row["initial_state_id"]) in dev_states
                    for row in rows):
@@ -180,12 +188,12 @@ def prepare(root, address, workers):
                 stream.publish(rows)
             full_train.extend(rows)
             if count % 10 == 0:
-                report("training_labels", count, 2000)
+                report("training_labels", count, n_train)
         summary = validate_decisions(protocol, suites, {"train": full_train, "dev": dev})
         if opened:
             stream.publish(seal=True)
     write_json(full_report, {**binding, "coverage": summary}, overwrite=True)
-    report("complete", 2000, 2000)
+    report("complete", n_train, n_train)
 
 
 def main():
@@ -193,8 +201,14 @@ def main():
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--url", default="http://127.0.0.1:11488")
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--profile", choices=("libero40", "libero90"), default="libero40")
+    parser.add_argument("--raw-manifest", type=Path)
+    parser.add_argument("--model-path", type=Path)
     args = parser.parse_args()
-    prepare(args.root.resolve(), args.url.rstrip("/"), args.workers)
+    if args.workers < 1:
+        parser.error("--workers must be positive")
+    prepare(args.root.resolve(), args.url.rstrip("/"), args.workers, profile=args.profile,
+            raw_manifest=args.raw_manifest, model_path=args.model_path)
 
 
 if __name__ == "__main__":
