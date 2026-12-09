@@ -120,6 +120,24 @@ Training progress is written to `updates.jsonl` in the run directory.
 `artifacts/libero90-formal-online/latest-training-path.txt` records that
 directory, which contains the final `checkpoint/` after training.
 
+### Adapt and evaluate Jev on LIBERO-Pro
+
+Follow the [new-server setup guide](migration/LIBERO_PRO_ZH.md) to install
+the pinned runtime and download the LIBERO-40 Jev initialization.
+
+```bash
+bash scripts/run_libero_pro_stage1.sh --gpus 0 1
+bash scripts/run_libero_pro_eval.sh --gpus 0 1 --checkpoint checkpoints/emerge-jev-libero40
+```
+
+Stage 1 starts from the 25,854-step LIBERO-40 checkpoint with a fresh
+optimizer. Frozen OpenPI π0.5 generates rollouts on the Position and Task
+perturbations. The simulator supplies completion labels and the local
+vision teacher labels recovery and skill selection. Training uses 400
+rollouts and validation uses 160. The paired evaluation uses 800 held-out
+episodes. Use `--checkpoint` with the new Pro checkpoint to evaluate it
+on the same episodes.
+
 ## LIBERO evaluation
 
 Use separate environments for the Jev model, EMERGE simulation, and OpenPI

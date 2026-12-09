@@ -32,7 +32,7 @@ def episode_ids(tasks, split, start, stop, source="expert"):
             yield split, f"libero:{suite}:{task}:{source}:{suffix}.jsonl"
 
 
-def label_episode(root, request, address, teacher_digest):
+def label_episode(root, request, address, teacher_digest, *, model=MODEL, api="openai"):
     split, filename = request
     target = root / f"labels-{split}" / filename
     if target.is_file():
@@ -47,7 +47,7 @@ def label_episode(root, request, address, teacher_digest):
         annotations, rows_file = Path(tmp) / "annotations.jsonl", Path(tmp) / "rows.jsonl"
         for attempt in range(3):
             try:
-                label_trace(trace, annotations, address, MODEL, 300, joint=True, api="openai",
+                label_trace(trace, annotations, address, model, 300, joint=True, api=api,
                             teacher_digest=teacher_digest)
                 break
             except (OSError, ValueError, KeyError) as error:

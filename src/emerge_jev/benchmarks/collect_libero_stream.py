@@ -48,7 +48,7 @@ def build_events(episode, scene_id, spec, manager, point, chunk_steps, images, h
     robot.pop("done")
     snapshot = {"robots": {"libero_mujoco": observable(robot)}}
     instruction = spec["instruction"]
-    state = {"instruction": instruction, "benchmark": "libero", "phase_instruction": instruction,
+    state = {"instruction": instruction, "benchmark": spec.get("benchmark", "libero"), "phase_instruction": instruction,
              "suite": spec["suite"], "task_id": spec["task_id"], "robot": snapshot,
              "state_version": version(snapshot), "recent_history": history[-4:]}
 
@@ -225,22 +225,26 @@ def policy_traces(args, spec, config, workspace, excluded, vla, max_steps):
             scene_id = initial_id(manager.sim.get_state().flatten())
             if scene_id in excluded:
                 raise ValueError(f"{episode}: generated an official or expert initial state")
-            events, history, point = [], [], 0
-            while True:
-                images = [manager.latest_obs[key][::-1, ::-1] for key in ("agentview_image", "robot0_eye_in_hand_image")]
-                events.extend(build_events(episode, scene_id, spec, manager, point, args.chunk_steps, images, history))
-                if manager.check_success() or point >= max_steps:
-                    break
-                result = executor.execute(spec["instruction"], min(args.chunk_steps, max_steps - point))
-                if result.reason in {"error", "server_unavailable", "interrupted"} or result.total_steps < 1:
-                    raise RuntimeError(f"{episode}: {result}")
-                point += result.total_steps
-                history.append({"tool": "execute_robot_action", "result": f"Executed {result.total_steps} action steps"})
+            events, point = policy_events(episode, scene_id, spec, manager, executor, max_steps, args.chunk_steps)
             write_jsonl(target, events)
             print(f"{target.name}: {point} actions, success={manager.check_success()}", flush=True)
         finally:
             executor.close()
             manager.close()
+
+
+def policy_events(episode, scene_id, spec, manager, executor, max_steps, chunk_steps):
+    events, history, steps = [], [], 0
+    while True:
+        images = [manager.latest_obs[key][::-1, ::-1] for key in ("agentview_image", "robot0_eye_in_hand_image")]
+        events.extend(build_events(episode, scene_id, spec, manager, steps, chunk_steps, images, history))
+        if manager.check_success() or steps >= max_steps:
+            return events, steps
+        result = executor.execute(spec["instruction"], min(chunk_steps, max_steps - steps))
+        if result.reason in {"error", "server_unavailable", "interrupted"} or result.total_steps < 1:
+            raise RuntimeError(f"{episode}: {result}")
+        steps += result.total_steps
+        history.append({"tool": "execute_robot_action", "result": f"Executed {result.total_steps} action steps"})
 
 
 def main():

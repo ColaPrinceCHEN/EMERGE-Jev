@@ -15,6 +15,7 @@ def main():
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--model-root", type=Path)
     parser.add_argument("--data-root", type=Path)
+    parser.add_argument("--env-only", action="store_true", help="Write local environment files without rewriting tracked JSON")
     parser.add_argument("--env-root", type=Path, required=True,
                         help="Parent of jevlocal/, EmergePolicy/ and pi05_server/ conda environments")
     args = parser.parse_args()
@@ -24,7 +25,7 @@ def main():
     envs = args.env_root.expanduser().resolve()
     upstream = root/"third_party/EMERGE-Policy"
     modified = []
-    for path in sorted((root/"configs").glob("*.json")):
+    for path in [] if args.env_only else sorted((root/"configs").glob("*.json")):
         config = json.loads(path.read_text())
         network = config.get("network", config)
         if isinstance(network, dict) and "model_path" in network:
@@ -53,6 +54,7 @@ def main():
         "EMERGE_PROJECT_ROOT": str(root), "EMERGE_MODEL_ROOT": str(models), "EMERGE_DATA_ROOT": str(data),
         "EMERGE_SIM_PYTHON": str(envs/"EmergePolicy/bin/python"),
         "EMERGE_AGENT_PYTHON": str(envs/"jevlocal/bin/python"),
+        "EMERGE_PERCEPTION_PYTHON": str(envs/"perception_server/bin/python"),
         "EMERGE_JEV_MODEL_PATH": str(models/"Qwen3-1.7B"),
         "OPENPI_PYTHON": str(envs/"pi05_server/bin/python"),
         "OPENPI_CONFIG": "pi05_libero", "OPENPI_CHECKPOINT": str(models/"pi05_libero_pytorch"),

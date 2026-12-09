@@ -88,9 +88,9 @@ class DecisionHarness:
         self.task = {"benchmark": "interactive", **task}
         if not isinstance(self.task.get("instruction"), str) or not self.task["instruction"].strip():
             raise ValueError("task needs an instruction")
-        libero_only = (self.config.libero_diagnostic or self.config.libero_eval_guard
-                       or self.config.libero_official_completion)
-        if libero_only and (self.task["benchmark"] != "libero"
+        guarded = self.config.libero_eval_guard or self.config.libero_official_completion
+        benchmarks = ("libero", "libero-pro") if guarded else ("libero",)
+        if (guarded or self.config.libero_diagnostic) and (self.task["benchmark"] not in benchmarks
                 or type(self.task.get("task_id")) is not int or not self.task.get("suite")):
             raise ValueError("these policies are restricted to LIBERO benchmark episodes with task metadata")
         self.task.setdefault("episode_id", uuid4().hex)

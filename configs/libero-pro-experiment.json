@@ -1,0 +1,14 @@
+{
+  "seed": 7,
+  "dimensions": ["position", "task"],
+  "tasks_per_dimension": 40,
+  "splits": {
+    "train": {"start_trial": 11, "trials_per_task": 5},
+    "dev": {"start_trial": 45, "trials_per_task": 2},
+    "test": {"start_trial": 1, "trials_per_task": 10}
+  },
+  "settle_steps": 10,
+  "chunk_steps": 32,
+  "episode_timeout_s": 900,
+  "training_passes": 3
+}

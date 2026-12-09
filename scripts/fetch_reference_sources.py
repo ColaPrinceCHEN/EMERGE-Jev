@@ -21,16 +21,19 @@ def apply_patch(repository, patch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--perception-code", action="store_true", help="Also checkout VGGT and SAM3.")
+    parser.add_argument("--benchmark", choices=("all", "libero-pro"), default="all")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     migration = root / "migration"
     manifest = json.loads((migration / "source-manifest.json").read_text())
     sources = manifest["repositories"]
+    if args.benchmark == "libero-pro":
+        sources = [entry for entry in sources if entry["name"] in {"EMERGE-Policy", "openpi", "libero_pro"}]
     if args.perception_code:
         sources += manifest["optional_repositories"]
     for entry in sources:
         checkout(entry["url"], entry["commit"], root / entry["bundle_path"])
-    for name in ("EMERGE-Policy", "LIBERO"):
+    for name in ("EMERGE-Policy", "LIBERO") if args.benchmark == "all" else ("EMERGE-Policy",):
         apply_patch(root / "third_party" / name, migration / f"{name}-local.patch")
 
 

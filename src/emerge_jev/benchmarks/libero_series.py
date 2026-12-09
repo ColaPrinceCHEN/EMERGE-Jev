@@ -23,6 +23,24 @@ ENTRYPOINTS = {"libero": "scripts/Libero_eval/eval_libero_agent.py",
                "libero-pro": "scripts/LiberoPro_eval/eval_libero_pro_agent.py"}
 
 
+def checked_pro_protocol(protocol):
+    splits = protocol["splits"]
+    allowed = {"train": range(11, 45), "dev": range(45, 50), "test": range(1, 11)}
+    if set(splits) != set(allowed):
+        raise ValueError("Pro requires train, dev, and test splits")
+    for split, budget in splits.items():
+        start, count = budget["start_trial"], budget["trials_per_task"]
+        if type(start) is not int or type(count) is not int or count < 1 or any(
+            index not in allowed[split] for index in range(start, start + count)
+        ):
+            raise ValueError(f"Pro {split} indices must be within {allowed[split].start}–{allowed[split].stop - 1}")
+    if splits["test"] != {"start_trial": 1, "trials_per_task": 10}:
+        raise ValueError("The Pro test split must cover states 1–10")
+    if sorted(protocol["dimensions"]) != ["position", "task"] or protocol["tasks_per_dimension"] != 40:
+        raise ValueError("The matched Pro protocol requires all position and task perturbations")
+    return protocol
+
+
 def load_runner(benchmark, root):
     """Load exactly one benchmark runner per process, before importing libero."""
     os.environ["NUMBA_DISABLE_JIT"] = "1"

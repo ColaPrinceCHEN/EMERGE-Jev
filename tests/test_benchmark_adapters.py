@@ -1,13 +1,24 @@
 import asyncio
 import json
 import os
+from pathlib import Path
 import signal
 import subprocess
 from types import SimpleNamespace
 
 import pytest
 
-from emerge_jev.benchmarks.libero_series import bddl_language, select_all_plus_tasks, terminate_process_group
+from emerge_jev.benchmarks.libero_series import bddl_language, checked_pro_protocol, select_all_plus_tasks, terminate_process_group
+
+
+@pytest.mark.parametrize(("split", "bad_start"), [("train", 1), ("dev", 11), ("test", 11)])
+def test_pro_protocol_rejects_using_test_or_training_states_in_other_splits(split, bad_start):
+    path = Path(__file__).resolve().parents[1] / "configs/libero-pro-experiment.json"
+    protocol = json.loads(path.read_text())
+    assert checked_pro_protocol(protocol) == protocol
+    protocol["splits"][split]["start_trial"] = bad_start
+    with pytest.raises(ValueError, match=f"Pro {split} indices"):
+        checked_pro_protocol(protocol)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX process groups")

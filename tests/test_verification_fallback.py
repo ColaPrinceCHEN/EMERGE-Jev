@@ -36,6 +36,13 @@ class DoneBackend:
         return {"choice":choice,"probabilities":{c.id:float(c.id == choice) for c in d.candidates}}
 
 
+def test_pro_harness_accepts_guarded_episodes(tmp_path):
+    harness = DecisionHarness(EvidenceHost(), DoneBackend(), HarnessConfig(libero_eval_guard=True), tmp_path)
+    task = {"benchmark": "libero-pro", "suite": "libero_goal_swap", "task_id": 0, "instruction": "open drawer"}
+    harness.begin(task)
+    assert harness.task["benchmark"] == "libero-pro"
+
+
 def test_independent_verifier_required_without_official_flag(tmp_path):
     host = EvidenceHost()
     h = DecisionHarness(host, DoneBackend(), HarnessConfig(max_iterations=2), tmp_path)
