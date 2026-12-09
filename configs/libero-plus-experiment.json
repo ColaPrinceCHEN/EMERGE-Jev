@@ -1,0 +1,12 @@
+{
+  "seed": 7,
+  "settle_steps": 10,
+  "chunk_steps": 32,
+  "training_passes": 3,
+  "episode_timeout_s": 900,
+  "splits": {
+    "train": {"base_tasks_per_suite": 6, "episodes_per_dimension": 56},
+    "dev": {"base_tasks_per_suite": 2, "episodes_per_dimension": 20},
+    "test": {"base_tasks_per_suite": 2}
+  }
+}

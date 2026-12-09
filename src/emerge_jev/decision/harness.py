@@ -89,7 +89,7 @@ class DecisionHarness:
         if not isinstance(self.task.get("instruction"), str) or not self.task["instruction"].strip():
             raise ValueError("task needs an instruction")
         guarded = self.config.libero_eval_guard or self.config.libero_official_completion
-        benchmarks = ("libero", "libero-pro") if guarded else ("libero",)
+        benchmarks = ("libero", "libero-pro", "libero-plus") if guarded else ("libero",)
         if (guarded or self.config.libero_diagnostic) and (self.task["benchmark"] not in benchmarks
                 or type(self.task.get("task_id")) is not int or not self.task.get("suite")):
             raise ValueError("these policies are restricted to LIBERO benchmark episodes with task metadata")

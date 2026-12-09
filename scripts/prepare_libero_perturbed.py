@@ -1,4 +1,4 @@
-"""Publish the train and dev decision data collected on LIBERO-Pro."""
+"""Publish Jev decisions collected on LIBERO-Pro or LIBERO-Plus."""
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -22,13 +22,13 @@ def teacher_digest(address, model):
     raise ValueError(f"Run ollama pull {model} on the configured teacher server first.")
 
 
-def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol):
+def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, benchmark):
     manifest = work / "collection-plan.json"
     inputs = read_json(manifest)
     if inputs["protocol"] != protocol:
-        raise ValueError("The label configuration differs from the collected Pro split")
+        raise ValueError("The label configuration differs from the collected split")
     teacher = teacher_digest(teacher_url, teacher_model)
-    provenance = {"profile": "libero-pro", "collection_sha256": file_hash(manifest),
+    provenance = {"profile": benchmark, "collection_sha256": file_hash(manifest),
                   "initial_checkpoint": str(checkpoint), "checkpoint_sha256": file_hash(checkpoint / "jevlocal.json"),
                   "teacher_model": teacher_model, "teacher_digest": teacher}
     binding = work / "dataset-binding.json"
@@ -46,13 +46,13 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol):
     def rows_for(split, spec):
         filename = spec["key"] + ".jsonl"
         if not (work / f"traces-{split}" / filename).is_file():
-            raise ValueError(f"A collected Pro trace is missing: {filename}")
+            raise ValueError(f"A collected trace is missing: {filename}")
         rows = label_episode(work, (split, filename), teacher_url, teacher, model=teacher_model, api="ollama")
         for row in rows:
             if (row["episode_id"], row["initial_state_id"], row["state"]["suite"], row["state"]["task_id"]) != (
                 spec["key"], spec["initial_state_id"], spec["suite"], spec["task_id"]
             ):
-                raise ValueError(f"Pro decision provenance differs from the plan: {row['uid']}")
+                raise ValueError(f"Decision provenance differs from the plan: {row['uid']}")
         return rows
 
     splits, coverage = {}, {}
@@ -68,7 +68,7 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol):
                 if index % 10 == 0 or index == len(specs):
                     print(f"Labeling {split}: {index}/{len(specs)} episodes", flush=True)
             if {row["node"] for row in rows} != {"completion", "recovery", "skill_selection"}:
-                raise ValueError(f"Pro {split} does not contain all three decision types")
+                raise ValueError(f"{split} does not contain all three decision types")
             coverage[split] = {"episodes": len(specs), "decisions": len(rows),
                                "rows_by_node": dict(Counter(row["node"] for row in rows))}
             splits[split] = rows
@@ -88,7 +88,7 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol):
     if not stream.status()[1]:
         stream.publish(splits["train"], seal=True)
     if stream.status() != (len(splits["train"]), 1):
-        raise ValueError("The sealed Pro training stream has an unexpected size")
+        raise ValueError("The sealed training stream has an unexpected size")
 
     template = read_json(ROOT / "configs/train-stage1-a100.json")
     template["network"] = network
@@ -96,7 +96,7 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol):
                     seed=protocol["seed"], stream_passes=protocol["training_passes"],
                     checkpoint_backbone=True, keep_stream_checkpoints=1, save_every=500,
                     eval_every=500, eval_limit=min(120, len(splits["dev"])))
-    config = work / f"stage1-libero-pro-seed-{protocol['seed']}.json"
+    config = work / f"stage1-{benchmark}-seed-{protocol['seed']}.json"
     write_json(config, template, overwrite=True)
     write_json(work / "ready.json", {**provenance, "config": str(config), "config_sha256": file_hash(config),
                                    "dev_sha256": file_hash(dev), "stream_id": stream.identity,

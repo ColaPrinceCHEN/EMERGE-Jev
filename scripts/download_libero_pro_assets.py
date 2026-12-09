@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Download the pinned LIBERO-Pro data, Jev initialization, and optional perception weights."""
+"""Download Jev initialization, optional Pro data, and evaluation weights."""
 
 import argparse
 import hashlib
@@ -15,15 +15,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--benchmark", choices=("libero-pro", "libero-plus"), default="libero-pro")
     parser.add_argument("--with-eval", action="store_true", help="Download the VGGT and SAM3 evaluation weights")
     args = parser.parse_args()
     models = Path(os.environ.get("EMERGE_MODEL_ROOT", ROOT / "checkpoints"))
     data = Path(os.environ.get("EMERGE_DATA_ROOT", ROOT / "data"))
-    pro = json.loads((ROOT / "configs/benchmarks.lock.json").read_text())["libero_pro_data"]
-    snapshot_download(pro["repo"], repo_type="dataset", revision=pro["revision"], token=False,
-                      allow_patterns=["bddl_files/*_swap/*.bddl", "bddl_files/*_task/*.bddl",
-                                      "init_files/*_swap/*", "init_files/*_task/*"],
-                      local_dir=data / "benchmarks/libero-pro-data")
+    if args.benchmark == "libero-pro":
+        pro = json.loads((ROOT / "configs/benchmarks.lock.json").read_text())["libero_pro_data"]
+        snapshot_download(pro["repo"], repo_type="dataset", revision=pro["revision"], token=False,
+                          allow_patterns=["bddl_files/*_swap/*.bddl", "bddl_files/*_task/*.bddl",
+                                          "init_files/*_swap/*", "init_files/*_task/*"],
+                          local_dir=data / "benchmarks/libero-pro-data")
     path = Path(snapshot_download("ColaPrince/EMERGE-Jev-LIBERO40",
                                   revision="fb24075d99c55b17866d1f7ccc92764b54221565", token=True,
                                   local_dir=models / "emerge-jev-libero40"))

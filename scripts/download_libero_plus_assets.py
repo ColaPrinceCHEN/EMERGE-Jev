@@ -52,6 +52,10 @@ def main():
     destination = root / "assets.zip"
     if destination.is_file():
         if destination.stat().st_size == item.size and sha256(destination) == expected_hash:
+            atomic_json(root / "assets.download.json", {
+                "repo": REPO, "revision": REVISION, "file": "assets.zip", "bytes": item.size,
+                "sha256": expected_hash, "verified": True,
+            })
             print("Official asset archive already verified.", flush=True)
             return
         raise RuntimeError("Existing assets.zip failed verification; preserved for inspection")

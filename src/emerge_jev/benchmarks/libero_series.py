@@ -243,6 +243,9 @@ def main(argv=None):
                         help="LIBERO: evaluate without a rollout wall-clock limit.")
     parser.add_argument("--all-tasks", action="store_true",
                         help="LIBERO-Plus: evaluate every classified perturbation task")
+    parser.add_argument("--plus-holdout-protocol", type=Path,
+                        help="LIBERO-Plus: restrict evaluation to the canonical test tasks")
+    parser.add_argument("--canonical-libero-source", type=Path)
     args, remaining = parser.parse_known_args(argv)
     if args.episode_selection_file and args.benchmark != "libero":
         parser.error("--episode-selection-file only applies to LIBERO")
@@ -256,6 +259,14 @@ def main(argv=None):
     bind_evaluation_identity(output, read_json(config))
     base, module = load_runner(args.benchmark, root)
     patch_common(base, config, args.benchmark)
+    if args.plus_holdout_protocol:
+        if args.benchmark != "libero-plus" or args.canonical_libero_source is None:
+            parser.error("A Plus holdout requires LIBERO-Plus and the canonical LIBERO source")
+        from .plus_protocol import checked_plus_protocol, split_categories
+
+        protocol = checked_plus_protocol(read_json(args.plus_holdout_protocol))
+        module._load_task_categories = lambda source: split_categories(
+            module, source, args.canonical_libero_source, protocol)[0]["test"]
     if args.episode_selection_file:
         select_libero_episodes(base, read_json(args.episode_selection_file))
     if args.all_tasks:

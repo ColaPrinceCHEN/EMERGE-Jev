@@ -40,7 +40,8 @@ def plan(work, driver, protocol):
 
 def write_plan(work, splits, protocol, driver_path):
     manifest = {"protocol": protocol, "driver_sha256": file_hash(driver_path), "splits": {
-        split: [{k: spec[k] for k in ("key", "suite", "task_id", "initial_state_id", "instruction")}
+        split: [{k: spec[k] for k in ("key", "suite", "task_id", "initial_state_id", "instruction", "canonical_task")
+                 if k in spec}
                 for spec in specs] for split, specs in splits.items()
     }}
     path = work / "collection-plan.json"
@@ -70,8 +71,8 @@ def collect(work, split, spec, driver, protocol, budgets, *, reset_only=False):
             manager.create()
             if reset_only:
                 if not {"agentview_image", "robot0_eye_in_hand_image"} <= manager.latest_obs.keys():
-                    raise ValueError("Pro reset did not produce both policy cameras")
-                print(f"Verified Pro simulator reset: {spec['key']}", flush=True)
+                    raise ValueError("Simulator reset did not produce both policy cameras")
+                print(f"Verified simulator reset: {spec['key']}", flush=True)
                 return
             executor = VLAExecutor(manager, config={**driver["vla"], "publish_observation": False, "stop_on_success": True})
             try:

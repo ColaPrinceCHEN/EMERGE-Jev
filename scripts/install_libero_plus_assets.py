@@ -17,9 +17,6 @@ def main():
                         help="Empty destination directory for the extracted assets")
     parser.add_argument("--source", type=Path, required=True, help="LIBERO-Plus checkout")
     args = parser.parse_args()
-    receipt = json.loads(args.archive.with_name("assets.download.json").read_text())
-    if not receipt["verified"] or args.archive.stat().st_size != receipt["bytes"]:
-        raise ValueError("Missing or invalid verified-download receipt")
     destination = args.destination.resolve()
     source_assets = args.source.resolve()/"libero/libero/assets"
     installed = destination/".installation.json"
@@ -28,6 +25,9 @@ def main():
             raise RuntimeError("Installed asset directory is not linked to the selected source")
         print("Assets are already installed.")
         return
+    receipt = json.loads(args.archive.with_name("assets.download.json").read_text())
+    if not receipt["verified"] or args.archive.stat().st_size != receipt["bytes"]:
+        raise ValueError("Missing or invalid verified-download receipt")
     if destination.exists() and any(destination.iterdir()):
         raise FileExistsError("Nonempty destination preserved; inspect before retrying installation")
     if source_assets.exists() or source_assets.is_symlink():

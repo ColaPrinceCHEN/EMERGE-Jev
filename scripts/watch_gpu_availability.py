@@ -9,6 +9,7 @@ from getpass import getpass
 import json
 import os
 from pathlib import Path
+import socket
 import smtplib
 import ssl
 import subprocess
@@ -31,11 +32,11 @@ def publish(topic, title, message, priority=4):
         return json.load(response)["id"]
 
 
-def send_qq_mail(address, app_code, title, body):
+def send_qq_mail(address, app_code, title, body, *, recipient=None):
     message = EmailMessage()
     message["Subject"] = title
     message["From"] = address
-    message["To"] = address
+    message["To"] = recipient or address
     message.set_content(body)
     smtp = smtplib.SMTP_SSL("smtp.qq.com", 465, timeout=8, context=ssl.create_default_context())
     try:
@@ -46,21 +47,18 @@ def send_qq_mail(address, app_code, title, body):
     return "QQ SMTP"
 
 
-def configure_qq_mail(config_path, address):
-    if not sys.stdin.isatty():
-        raise SystemExit("Run QQ Mail setup in an interactive server terminal.")
-    app_code = "".join(getpass("QQ Mail SMTP authorization code: ").split())
-    if not app_code:
-        raise SystemExit("No authorization code entered.")
+def save_qq_mail(config_path, config):
     try:
-        send_qq_mail(address, app_code, "GPU 邮件监控测试", "QQ 邮箱的 GPU 提醒通道已连通。")
+        send_qq_mail(config["address"], config["app_code"], f"GPU 邮件监控测试 · {socket.gethostname()}",
+                     "QQ 邮箱的 GPU 提醒通道已连通。", recipient=config.get("recipient"))
     except smtplib.SMTPAuthenticationError as error:
         raise SystemExit(f"QQ Mail rejected SMTP login ({error.smtp_code}). Check the authorization code.") from None
     except OSError as error:
         raise SystemExit(f"Test email failed ({type(error).__name__}).") from None
 
+    config_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=config_path.parent, delete=False) as temporary:
-        json.dump({"address": address, "app_code": app_code}, temporary)
+        json.dump(config, temporary)
     try:
         os.replace(temporary.name, config_path)
     finally:
@@ -68,10 +66,20 @@ def configure_qq_mail(config_path, address):
     print("Test email accepted by QQ SMTP.")
 
 
+def configure_qq_mail(config_path, address, recipient):
+    if not sys.stdin.isatty():
+        raise SystemExit("Run QQ Mail setup in an interactive server terminal.")
+    app_code = "".join(getpass("QQ Mail SMTP authorization code: ").split())
+    if not app_code:
+        raise SystemExit("No authorization code entered.")
+    save_qq_mail(config_path, {"address": address, "app_code": app_code, "recipient": recipient})
+
+
 def publish_qq_mail(config_path, title, message):
     config = json.loads(config_path.read_text())
     try:
-        return send_qq_mail(config["address"], config["app_code"], title, message)
+        return send_qq_mail(config["address"], config["app_code"], title, message,
+                            recipient=config.get("recipient"))
     except smtplib.SMTPAuthenticationError as error:
         print(f"QQ Mail rejected SMTP login ({error.smtp_code}). Reconfigure the authorization code.", flush=True)
         raise SystemExit(78) from None
@@ -114,9 +122,8 @@ def watch(notify, gpus, threshold, interval, state_path):
                 last_attempt[index] = now
                 try:
                     message_id = notify(
-                        f"LIBERO 训练可用：GPU {index}",
-                        f"{datetime.now():%H:%M:%S}，{index} 号卡空闲显存 {free / 1024:.1f} GiB，"
-                        f"可以启动 Jev Stage 1（--gpu {index}）。",
+                        f"GPU {index} 可用 · {socket.gethostname()}",
+                        f"{datetime.now():%H:%M:%S}，{index} 号卡空闲显存 {free / 1024:.1f} GiB。",
                     )
                 except (OSError, ValueError, KeyError) as error:
                     print(f"GPU {index} notification failed ({type(error).__name__}); retrying.", flush=True)
@@ -143,6 +150,7 @@ def main():
     channel.add_argument("--topic-file", type=Path)
     channel.add_argument("--qq-mail-file", type=Path)
     parser.add_argument("--configure-qq-mail", metavar="ADDRESS")
+    parser.add_argument("--recipient", metavar="ADDRESS", help="Set a separate QQ Mail recipient and send a test")
     parser.add_argument("--gpus", nargs="+", default=["6", "7"])
     parser.add_argument("--free-mib", type=int, default=40960)
     parser.add_argument("--interval", type=float, default=5)
@@ -151,10 +159,16 @@ def main():
     if args.free_mib <= 0 or args.interval <= 0 or not all(gpu.isdecimal() for gpu in args.gpus):
         parser.error("use nonnegative GPU indices and positive memory/interval values")
     if args.qq_mail_file is not None:
+        if args.recipient and not args.recipient.endswith("@qq.com"):
+            parser.error("enter the full QQ Mail recipient address")
         if args.configure_qq_mail:
             if not args.configure_qq_mail.endswith("@qq.com"):
                 parser.error("enter the full QQ Mail address")
-            configure_qq_mail(args.qq_mail_file, args.configure_qq_mail)
+            configure_qq_mail(args.qq_mail_file, args.configure_qq_mail, args.recipient)
+            return
+        if args.recipient:
+            config = json.loads(args.qq_mail_file.read_text())
+            save_qq_mail(args.qq_mail_file, {**config, "recipient": args.recipient})
             return
         if args.test_send:
             publish_qq_mail(args.qq_mail_file, "GPU 邮件监控测试", "QQ 邮箱的 GPU 提醒通道已连通。")
@@ -163,8 +177,8 @@ def main():
         watch(partial(publish_qq_mail, args.qq_mail_file), args.gpus, args.free_mib, args.interval,
               args.qq_mail_file.with_name("qq-mail-state.json"))
         return
-    if args.configure_qq_mail:
-        parser.error("--configure-qq-mail requires --qq-mail-file")
+    if args.configure_qq_mail or args.recipient:
+        parser.error("QQ Mail configuration requires --qq-mail-file")
     topic = args.topic_file.read_text().strip()
     if args.test_send:
         message_id = publish(topic, "GPU 监控测试", "手机推送通道已连通。这是一条测试通知。", priority=3)

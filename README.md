@@ -138,6 +138,22 @@ rollouts and validation uses 160. The paired evaluation uses 800 held-out
 episodes. Use `--checkpoint` with the new Pro checkpoint to evaluate it
 on the same episodes.
 
+### Adapt and evaluate Jev on LIBERO-Plus
+
+Follow the [new-server setup guide](migration/LIBERO_PLUS_ZH.md) to install
+the pinned simulator, assets, and model weights.
+
+```bash
+bash scripts/run_libero_plus_eval.sh --gpus 0 1 --work-dir artifacts/libero-plus-eval-before
+bash scripts/run_libero_plus_stage1.sh --gpus 0 1
+```
+
+The default protocol groups all perturbations of each canonical task in one
+split. Stage 1 uses the 25,854-step LIBERO-40 initialization, 392 training
+rollouts, and 140 validation rollouts. The paired evaluation uses 2,093
+held-out variants across all seven perturbation dimensions. For the unadapted
+LIBERO-40 checkpoint, `--full-robustness` evaluates all 10,030 official variants.
+
 ## LIBERO evaluation
 
 Use separate environments for the Jev model, EMERGE simulation, and OpenPI

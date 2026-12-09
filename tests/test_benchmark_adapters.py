@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from emerge_jev.benchmarks.libero_series import bddl_language, checked_pro_protocol, select_all_plus_tasks, terminate_process_group
+from emerge_jev.benchmarks.plus_protocol import checked_plus_protocol, split_categories
 
 
 @pytest.mark.parametrize(("split", "bad_start"), [("train", 1), ("dev", 11), ("test", 11)])
@@ -145,6 +146,29 @@ def test_full_plus_keeps_unequal_dimension_sizes_and_records_real_counts(tmp_pat
     assert report["total_episodes"] == 4
     assert report["episodes_per_dimension"] is None
     assert report["actual_episodes_per_dimension"] == {"Camera": 3, "Language": 1}
+
+
+def test_plus_keeps_all_variants_of_each_canonical_task_in_one_split(tmp_path):
+    canonical = tmp_path / "libero/libero/benchmark"
+    canonical.mkdir(parents=True)
+    suite = "libero_goal"
+    names = [f"task_{index}" for index in range(10)]
+    (canonical / "libero_suite_task_map.py").write_text(f"libero_task_map = {{'{suite}': {names!r}}}")
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({suite: [
+        {"id": 2 * index + offset + 1, "name": f"{name}_{dimension}_{index}", "category": dimension}
+        for index, name in enumerate(names) for offset, dimension in enumerate(("view", "language"))
+    ]}))
+    runner = SimpleNamespace(LIBERO_PLUS_SUITES=(suite,), DIMENSION_ORDER=("view", "language"),
+                             _task_classification_path=lambda _: catalog)
+    protocol = checked_plus_protocol(json.loads(
+        (Path(__file__).resolve().parents[1] / "configs/libero-plus-experiment.json").read_text()))
+    categories, parents = split_categories(runner, tmp_path, tmp_path, protocol)
+    assert [len(split[suite]) for split in categories.values()] == [12, 4, 4]
+    for split in categories.values():
+        for index in split[suite]:
+            sibling = index ^ 1
+            assert sibling in split[suite] and parents[suite, index] == parents[suite, sibling]
 
 
 def test_dataset_audit_rejects_missing_video_and_frame_gaps(tmp_path):
