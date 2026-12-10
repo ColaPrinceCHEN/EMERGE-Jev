@@ -21,13 +21,14 @@ def apply_patch(repository, patch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--perception-code", action="store_true", help="Also checkout VGGT and SAM3.")
-    parser.add_argument("--benchmark", choices=("all", "libero-pro", "libero-plus"), default="all")
+    parser.add_argument("--benchmark", choices=("all", "libero90", "libero-pro", "libero-plus"), default="all")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     migration = root / "migration"
     manifest = json.loads((migration / "source-manifest.json").read_text())
     sources = manifest["repositories"]
-    names = {"libero-pro": {"EMERGE-Policy", "openpi", "libero_pro"},
+    names = {"libero90": {"EMERGE-Policy", "openpi", "LIBERO"},
+             "libero-pro": {"EMERGE-Policy", "openpi", "libero_pro"},
              "libero-plus": {"EMERGE-Policy", "openpi", "libero_plus", "LIBERO", "imagemagick_env"}}
     if args.benchmark in names:
         sources = [entry for entry in sources if entry["name"] in names[args.benchmark]]
@@ -35,7 +36,7 @@ def main():
         sources += manifest["optional_repositories"]
     for entry in sources:
         checkout(entry["url"], entry["commit"], root / entry["bundle_path"])
-    for name in ("EMERGE-Policy", "LIBERO") if args.benchmark == "all" else ("EMERGE-Policy",):
+    for name in ("EMERGE-Policy", "LIBERO") if args.benchmark in {"all", "libero90"} else ("EMERGE-Policy",):
         apply_patch(root / "third_party" / name, migration / f"{name}-local.patch")
 
 

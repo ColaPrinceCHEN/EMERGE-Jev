@@ -40,6 +40,8 @@ def main():
                 config["libero"]["libero_environment_cache_path"] = str(data/"benchmarks/libero-pro-environment")
         if path.name == "benchmarks.lock.json":
             config["libero_demonstrations"]["path"] = str(data/"libero")
+            if "libero90_demonstrations" in config:
+                config["libero90_demonstrations"]["path"] = str(data/"libero90-raw")
             config["libero_source"]["path"] = str(root/"third_party/LIBERO")
             config["libero_pro_data"]["path"] = str(data/"benchmarks/libero-pro-data")
             config["libero_plus_assets"]["archive_directory"] = str(data/"benchmarks/libero-plus-download")

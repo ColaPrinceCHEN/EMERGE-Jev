@@ -18,11 +18,11 @@ from emerge_jev.jevlocal.network import default_model_path
 from emerge_jev.jevlocal.stream import DecisionStream
 from evaluate_libero_checkpoints import gpu_selection, server
 from gpu_health import query_gpus
+from libero_teacher import teacher_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RAW_REPO = "yifengzhu-hf/LIBERO-datasets"
-RAW_REVISION = "f13aa24a3da8c43c7225569f28c562979fa0e35a"
+RAW_DATA = read_json(ROOT / "configs/benchmarks.lock.json")["libero90_demonstrations"]
 PROFILE = "libero90"
 SUITE = "libero_90"
 CPU_ENV = {"CUDA_VISIBLE_DEVICES": "", "MUJOCO_GL": "osmesa", "LIBGL_ALWAYS_SOFTWARE": "1",
@@ -39,12 +39,12 @@ def require_file(path):
 def raw_inputs(directory, names):
     manifest = directory / "raw-manifest.json"
     downloads = sorted(f"{SUITE}/{name}_demo.hdf5" for name in names)
-    reference = {"repo": RAW_REPO, "revision": RAW_REVISION}
+    reference = {key: RAW_DATA[key] for key in ("repo", "revision")}
     if not manifest.is_file():
         from huggingface_hub import snapshot_download
 
-        print(f"Downloading the pinned LIBERO-90 demonstrations (about 66.7 GB) to {directory}.", flush=True)
-        snapshot_download(RAW_REPO, repo_type="dataset", revision=RAW_REVISION,
+        print(f"Downloading {RAW_DATA['bytes'] / 10**9:.1f} GB of LIBERO-90 demonstrations to {directory}.", flush=True)
+        snapshot_download(reference["repo"], repo_type="dataset", revision=reference["revision"],
                           local_dir=directory, token=False, allow_patterns=downloads, max_workers=4)
         files = {name: require_file(directory / name).stat().st_size for name in downloads}
         write_json(manifest, {**reference, "files": files})
@@ -55,19 +55,6 @@ def raw_inputs(directory, names):
         if require_file(directory / name).stat().st_size != size:
             raise ValueError(f"Raw demonstration size changed: {directory / name}")
     return manifest
-
-
-def teacher_files(args):
-    prep = args.teacher_root
-    if prep is None:
-        path = require_file(ROOT / "artifacts/new-server/libero-training-prep-path.txt")
-        prep = Path(path.read_text().strip())
-    weights = require_file(args.teacher_weights).read_text().strip().splitlines()
-    if len(weights) != 2 or any(Path(name).name != name for name in weights):
-        raise ValueError("The teacher weights file needs two blob filenames, model first and projector second.")
-    binary = require_file(prep / "ollama-runtime/lib/ollama/llama-server")
-    model, projector = (require_file(prep / "ollama-models/blobs" / name) for name in weights)
-    return binary, model, projector
 
 
 @contextmanager
@@ -90,7 +77,7 @@ def child(command, log, *, extra_env=None):
 
 
 def start_preparation(stack, args, work, manifest, count):
-    binary, model, projector = teacher_files(args)
+    binary, model, projector = teacher_files(args.teacher_root, args.teacher_weights)
     binding = {"driver_sha256": file_hash(args.driver_config), "raw_sha256": file_hash(manifest),
                "model_path": str(args.model_path)}
     binding_file = work / "replay-binding.json"
@@ -99,7 +86,8 @@ def start_preparation(stack, args, work, manifest, count):
             raise ValueError(f"Replay inputs differ from the existing cache at {work}")
     else:
         write_json(binding_file, binding)
-    teacher_text = args.teacher_weights.read_text(encoding="utf-8")
+    teacher_text = (args.teacher_weights.read_text(encoding="utf-8") if args.teacher_weights
+                    else f"{model.name}\n{projector.name}\n")
     teacher_file = work / "teacher-weights.txt"
     if teacher_file.exists():
         if teacher_file.read_text(encoding="utf-8") != teacher_text:
@@ -218,13 +206,14 @@ def main():
     mode.add_argument("--check-only", action="store_true")
     parser.add_argument("--resume", type=Path, help="Resume a checkpoint from this LIBERO-90 dataset")
     parser.add_argument("--work-dir", type=Path, default=ROOT / "artifacts/libero90-formal-online")
-    parser.add_argument("--raw-dir", type=Path,
-                        default=Path(os.environ.get("EMERGE_DATA_ROOT", ROOT / "data")) / "libero90-raw")
+    raw = ROOT / RAW_DATA["path"]
+    parser.add_argument("--raw-dir", type=Path, default=Path(
+        os.environ.get("EMERGE_DATA_ROOT", raw.parent)) / raw.name)
     parser.add_argument("--driver-config", type=Path, default=ROOT / "configs/libero-local.json")
     parser.add_argument("--sim-python", default=os.environ.get("EMERGE_SIM_PYTHON", sys.executable))
     parser.add_argument("--model-path", type=Path, default=Path(default_model_path()))
     parser.add_argument("--teacher-root", type=Path, help="Local llama-server runtime and model blobs parent")
-    parser.add_argument("--teacher-weights", type=Path, default=ROOT / "artifacts/libero40-formal-online/teacher-weights.txt")
+    parser.add_argument("--teacher-weights", type=Path, help="Optional two-line file for a custom teacher")
     parser.add_argument("--teacher-port", type=int, default=11492)
     parser.add_argument("--replay-workers", type=int, default=6)
     parser.add_argument("--min-free-mib", type=int, default=40960)
@@ -257,7 +246,7 @@ def main():
     if not (args.work_dir / "dataset-complete.json").is_file():
         if not shutil.which(args.sim_python):
             parser.error(f"simulator Python is unavailable: {args.sim_python}")
-        teacher_files(args)
+        teacher_files(args.teacher_root, args.teacher_weights)
     if args.check_only:
         print(f"Found {count} LIBERO-90 tasks. Raw data: {args.raw_dir}. Work directory: {args.work_dir}.")
         return

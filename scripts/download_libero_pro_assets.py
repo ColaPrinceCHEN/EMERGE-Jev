@@ -15,11 +15,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--benchmark", choices=("libero-pro", "libero-plus"), default="libero-pro")
+    parser.add_argument("--benchmark", choices=("libero90", "libero-pro", "libero-plus"), default="libero-pro")
     parser.add_argument("--with-eval", action="store_true", help="Download the VGGT and SAM3 evaluation weights")
     args = parser.parse_args()
     models = Path(os.environ.get("EMERGE_MODEL_ROOT", ROOT / "checkpoints"))
     data = Path(os.environ.get("EMERGE_DATA_ROOT", ROOT / "data"))
+    if args.benchmark == "libero90":
+        qwen = Path(os.environ.get("EMERGE_JEV_MODEL_PATH", models / "Qwen3-1.7B"))
+        snapshot_download("Qwen/Qwen3-1.7B", revision="70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+                          token=False, local_dir=qwen, allow_patterns=["*.json", "*.safetensors", "*.txt"])
+        if not args.with_eval:
+            return
     if args.benchmark == "libero-pro":
         pro = json.loads((ROOT / "configs/benchmarks.lock.json").read_text())["libero_pro_data"]
         snapshot_download(pro["repo"], repo_type="dataset", revision=pro["revision"], token=False,

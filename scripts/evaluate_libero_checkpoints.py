@@ -18,6 +18,7 @@ from urllib.request import build_opener, ProxyHandler
 from emerge_jev.benchmarks.context import DEFAULT_EPISODE_TIMEOUT_S
 from emerge_jev.io import file_hash, read_json, write_json
 from gpu_health import query_gpus
+from libero_teacher import teacher_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -93,15 +94,10 @@ def server(command, port, gpu, log, *, health="/healthz", extra_env=None):
 
 
 def local_vision_assets():
-    prep = Path((ROOT / "artifacts/new-server/libero-training-prep-path.txt").read_text().strip())
-    runtime = prep / "ollama-runtime/lib/ollama"
-    backend = runtime / "cuda_v12/libggml-cuda.so"
-    weights = ROOT / "artifacts/libero40-formal-online/teacher-weights.txt"
-    model, projector = [prep / "ollama-models/blobs" / name for name in weights.read_text().splitlines()]
-    binary = runtime / "llama-server"
-    for path in (binary, backend, model, projector):
-        if not path.is_file():
-            raise FileNotFoundError(path)
+    binary, model, projector = teacher_files()
+    backend = binary.parent / "cuda_v12/libggml-cuda.so"
+    if not backend.is_file():
+        raise FileNotFoundError(backend)
     return binary, backend, model, projector
 
 
@@ -138,11 +134,11 @@ def failed_episode_selection(source, plan):
             if key in rows and not rows[key]["success"]}
 
 
-def prepare_followup(source, output, run, args, suites, protocol):
+def prepare_followup(source, output, seed, args, suites, protocol):
     checkpoint = args.checkpoint.resolve()
     identity = {
         "source": str(source), "checkpoint": str(checkpoint), "suites": list(suites),
-        "seed": read_json(run / "config.json")["seed"], "trials_per_task": args.trials_per_task,
+        "seed": seed, "trials_per_task": args.trials_per_task,
         "episode_timeout_s": args.episode_timeout_s, "feedback_rounds": args.max_agent_feedback_rounds,
     }
     manifest = output / "followup-plan.json"
@@ -209,7 +205,7 @@ def prepare_followup(source, output, run, args, suites, protocol):
     return tasks, selections
 
 
-def evaluate(run, output, checkpoints, driver, agent, harness, gpus, task=None, *,
+def evaluate(train_seed, output, checkpoints, driver, agent, harness, gpus, task=None, *,
              record_video=False, suites=None, runner_args=(), initial_states=None, trials_per_task=1,
              local_vision_cuda=False, official_initial_states=False, check_only=False,
              episode_selections=None, start_trial=0, selection_start_trial=0, workers=1,
@@ -219,7 +215,6 @@ def evaluate(run, output, checkpoints, driver, agent, harness, gpus, task=None, 
     perception_python = str(sim_python.parents[2] / "perception_server" / "bin/python")
     pi_python = os.environ["OPENPI_PYTHON"]
     protocol = read_json(ROOT / "configs/libero-experiment.json")
-    train_seed = read_json(run / "config.json")["seed"]
     pi_port, vggt_port, sam_port, jev_port = ports
     suites = suites or dict.fromkeys(protocol["profiles"]["libero40"], "all")
     if task:
@@ -304,7 +299,8 @@ def evaluate(run, output, checkpoints, driver, agent, harness, gpus, task=None, 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run", type=Path, required=True)
+    parser.add_argument("--run", type=Path, help="Original training directory")
+    parser.add_argument("--seed", type=int, help="Evaluation seed, defaults to the training run's seed")
     parser.add_argument("--gpus", type=int, nargs="+", required=True, metavar="GPU")
     parser.add_argument("--min-free-mib", type=int, default=40960, help="Required free memory on each selected GPU.")
     parser.add_argument("--policy-min-free-mib", type=int,
@@ -395,6 +391,8 @@ def main():
         parser.error("--max-decision-rounds must be positive")
     if args.check_only and args.checkpoint is None:
         parser.error("--check-only requires --checkpoint")
+    if args.run is None and (args.checkpoint is None or args.seed is None or args.output_dir is None):
+        parser.error("Without --run, provide --checkpoint, --seed and --output-dir")
     suites = {}
     protocol = read_json(ROOT / "configs/libero-experiment.json")
     for suite, ids in args.task or []:
@@ -406,7 +404,8 @@ def main():
         suites[suite] = ids
     if not suites:
         suites = dict.fromkeys(protocol["profiles"][args.profile], "all")
-    run = args.run.resolve(strict=True)
+    run = args.run.resolve(strict=True) if args.run else None
+    seed = args.seed if args.seed is not None else read_json(run / "config.json")["seed"]
     output = (args.output_dir or run / "rollout-evaluation").resolve()
     if followup_source and (output == followup_source or output in followup_source.parents
                             or followup_source in output.parents):
@@ -445,7 +444,7 @@ def main():
         source_checkpoint = Path(read_json(retry_source.parent / "network.json")["checkpoint"]).resolve()
         source_timing = retry_plan["timing"]
         actual_state_hash = file_hash(initial_states) if initial_states else None
-        if (source_checkpoint != checkpoint or retry_plan["seed"] != read_json(run / "config.json")["seed"]
+        if (source_checkpoint != checkpoint or retry_plan["seed"] != seed
                 or actual_state_hash != retry_plan.get("initial_states_sha256")
                 or retry_plan["trials_per_task"] != args.trials_per_task
                 or source_timing["max_steps"] != protocol["suites"][retry_suite]["max_action_steps"]
@@ -471,6 +470,8 @@ def main():
     discovery = {"host": "127.0.0.1", "start_port": ports[0], "end_port": ports[2]}
     driver_path = output / "driver.json"
     driver = read_json(ROOT / "configs/libero-local.json")
+    source = ROOT / driver["libero"]["libero_source_path"]
+    driver["libero"]["libero_source_path"] = str(source.absolute())
     harness_config = read_json(args.harness_config)
     if args.max_decision_rounds is not None:
         harness_config["max_iterations"] = args.max_decision_rounds
@@ -528,7 +529,7 @@ def main():
         if not args.check_only:
             print(f"Physical GPUs {args.gpus} passed the memory check.", flush=True)
         if followup_source:
-            suites, episode_selections = prepare_followup(followup_source, output, run, args, suites, protocol)
+            suites, episode_selections = prepare_followup(followup_source, output, seed, args, suites, protocol)
             if not suites:
                 print("No failed or unrun episodes in the follow-up plan.", flush=True)
                 return
@@ -539,7 +540,7 @@ def main():
                        else ["--episode-timeout-s", str(args.episode_timeout_s)])
         if args.max_agent_feedback_rounds is not None:
             runner_args.extend(["--max-agent-feedback-rounds", str(args.max_agent_feedback_rounds)])
-        evaluate(run, output, checkpoints, driver_path, config / "agent.json",
+        evaluate(seed, output, checkpoints, driver_path, config / "agent.json",
                  harness, gpus, record_video=args.record_video, suites=suites,
                  initial_states=initial_states, runner_args=runner_args,
                  trials_per_task=args.trials_per_task, local_vision_cuda=args.local_vision_cuda,

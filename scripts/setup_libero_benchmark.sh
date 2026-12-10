@@ -3,10 +3,10 @@ set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
-benchmark=${1:?Specify libero-pro or libero-plus}
+benchmark=${1:?Specify libero90, libero-pro or libero-plus}
 shift
 case "$benchmark" in
-  libero-pro|libero-plus) ;;
+  libero90|libero-pro|libero-plus) ;;
   *) printf 'Unsupported benchmark: %s\n' "$benchmark" >&2; exit 2 ;;
 esac
 env_root="$root/.venv"
@@ -52,14 +52,22 @@ openpi="$upstream/third_party/openpi"
 make_env jevlocal
 "$EMERGE_AGENT_PYTHON" -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cu118
 "$EMERGE_AGENT_PYTHON" -m pip install -r migration/requirements-jevlocal.txt -e .
-if ! "$ENV_ROOT/jevlocal/bin/hf" auth whoami >/dev/null 2>&1; then
-  "$ENV_ROOT/jevlocal/bin/hf" auth login
-fi
-
 make_env EmergePolicy
 "$EMERGE_SIM_PYTHON" -m pip install torch==2.3.1 torchvision==0.18.1 --index-url https://download.pytorch.org/whl/cu121
 "$EMERGE_SIM_PYTHON" -m pip install -r migration/requirements-EmergePolicy.txt -r requirements-benchmarks.txt
 "$EMERGE_SIM_PYTHON" -m pip install --no-deps -e . -e "$upstream" -e "$openpi/packages/openpi-client"
+
+if [[ "$benchmark" == libero90 ]]; then
+  "$EMERGE_AGENT_PYTHON" scripts/libero_teacher.py
+  if (( ! with_eval )); then
+    "$EMERGE_AGENT_PYTHON" scripts/download_libero_pro_assets.py --benchmark "$benchmark"
+    printf '%s\n' 'LIBERO-90 training tools installed. The Stage 1 launcher downloads the demonstrations.'
+    exit 0
+  fi
+fi
+if ! "$ENV_ROOT/jevlocal/bin/hf" auth whoami >/dev/null 2>&1; then
+  "$ENV_ROOT/jevlocal/bin/hf" auth login
+fi
 
 "$EMERGE_AGENT_PYTHON" -m pip install uv
 jev_uv="$ENV_ROOT/jevlocal/bin/uv"
@@ -135,4 +143,7 @@ if [[ "$benchmark" == libero-plus ]]; then
   "$EMERGE_AGENT_PYTHON" scripts/install_libero_plus_assets.py --archive "$plus_archive/assets.zip" \
     --source "$plus_source" --destination "$plus_assets"
 fi
-printf '%s\n' "$benchmark assets installed. Start the local Ollama teacher before collecting labels or evaluating."
+printf '%s\n' "$benchmark assets installed."
+if [[ "$benchmark" != libero90 ]]; then
+  printf '%s\n' 'Start the local Ollama teacher before collecting labels or evaluating.'
+fi

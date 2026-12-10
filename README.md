@@ -90,10 +90,11 @@ legal candidates, and a label or target distribution.
 
 ### Train Jev on LIBERO-90
 
-On a configured EMERGE-Jev server, select two physical GPU indices from
-`nvidia-smi`.
+Follow the [LIBERO-90 setup guide](migration/LIBERO90_ZH.md) for a new
+checkout. Select two physical GPU indices from `nvidia-smi`.
 
 ```bash
+bash scripts/setup_libero90.sh
 bash scripts/run_libero90_stage1.sh --gpus 2 6
 ```
 
@@ -107,9 +108,8 @@ Each of the 90 tasks contributes 40 expert and 10 interrupted training
 trajectories plus 10 held-out expert validation trajectories.
 
 Use `--prepare-only` to build the dataset before the GPUs are available.
-On a fresh deployment, configure the simulator and Jev environments as
-shown below. Point `--teacher-root` and `--teacher-weights` at the local
-CPU llama-server setup and its two-line model and projector blob list.
+The installer sets up the pinned Qwen base and CPU teacher. Existing local
+teacher installations can be supplied via `--teacher-root` and `--teacher-weights`.
 
 ```bash
 bash scripts/run_libero90_stage1.sh --prepare-only
@@ -162,7 +162,7 @@ can be installed with the following command.
 
 ```bash
 python scripts/fetch_reference_sources.py
-python scripts/configure_machine.py --env-root /path/to/envs \
+python scripts/configure_machine.py --env-only --env-root /path/to/envs \
   --model-root /path/to/checkpoints --data-root /path/to/data
 ```
 
@@ -192,6 +192,22 @@ The evaluator writes official task success, wall-clock rollout time, and
 action steps for each episode.
 
 ## Project layout
+
+One checkout contains all dataset references, experiment protocols and
+runtime drivers. The setup scripts populate repository-local data,
+checkpoints and dependency directories. Machine-specific environment
+settings are generated in `configs/machine.env`.
+
+| Benchmark | Experiment settings | Setup guide |
+| --- | --- | --- |
+| LIBERO-40 and LIBERO-90 | [libero-experiment.json](configs/libero-experiment.json) | [LIBERO-90](migration/LIBERO90_ZH.md) |
+| LIBERO-Pro | [libero-pro-experiment.json](configs/libero-pro-experiment.json) | [LIBERO-Pro](migration/LIBERO_PRO_ZH.md) |
+| LIBERO-Plus | [libero-plus-experiment.json](configs/libero-plus-experiment.json) | [LIBERO-Plus](migration/LIBERO_PLUS_ZH.md) |
+
+The [benchmark resource lock](configs/benchmarks.lock.json) records the
+upstream data revisions. By default, setup and launchers use `data/`,
+`checkpoints/`, `third_party/`, `.venv/`, and `artifacts/` inside the
+checkout. The setup flags can point large files at another disk.
 
 | Path | Purpose |
 | --- | --- |

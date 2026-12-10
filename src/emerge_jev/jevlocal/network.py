@@ -134,6 +134,23 @@ class JevNetwork:
             return torch.autocast("cuda", dtype=torch.bfloat16)
         return contextlib.nullcontext()
 
+    @contextlib.contextmanager
+    def checkpoint_decoder_layers(self):
+        backbone = self.model.model
+        modules = (backbone, *backbone.layers)
+        training_modes = [module.training for module in modules]
+        self.model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        try:
+            # Transformers gates checkpointing on training mode. Keep each
+            # layer's submodules in eval mode to preserve the training objective.
+            for module in modules:
+                module.training = True
+            yield
+        finally:
+            for module, training in zip(modules, training_modes):
+                module.training = training
+            self.model.gradient_checkpointing_disable()
+
     def encode(self, decision, *, compact_history=False):
         return encode_decision(decision, self.tokenizer, self.config,
                                getattr(self.model.config, "max_position_embeddings", 10**9),
@@ -180,7 +197,8 @@ class JevNetwork:
             with self.autocast():
                 inputs = {"input_ids": ids, "attention_mask": torch.ones_like(ids), "use_cache": False}
                 if checkpoint_backbone and torch.is_grad_enabled():
-                    output = checkpoint(self.model.model, use_reentrant=False, **inputs)
+                    with self.checkpoint_decoder_layers():
+                        output = self.model.model(**inputs)
                 else:
                     output = self.model.model(**inputs)
                 hidden = output.last_hidden_state[0]

@@ -1,6 +1,6 @@
 {
   "schema_version": "emerge_jev.benchmark_resources.v1",
-  "scope": "LIBERO, LIBERO-Plus, LIBERO-Pro 1.x evaluation resources; no Plus training demonstrations",
+  "scope": "Standard LIBERO demonstrations, LIBERO-90 replays, and LIBERO-Pro/Plus simulator resources",
   "libero_demonstrations": {
     "repo": "lerobot/libero",
     "revision": "a1aaacb7f6cd6ee5fb43120f673cebb0cfea7dd4",
@@ -10,6 +10,14 @@
     "tasks": 40,
     "episodes": 1693,
     "frames": 273465
+  },
+  "libero90_demonstrations": {
+    "repo": "yifengzhu-hf/LIBERO-datasets",
+    "revision": "f13aa24a3da8c43c7225569f28c562979fa0e35a",
+    "path": "data/libero90-raw",
+    "format": "HDF5",
+    "source_files": 90,
+    "bytes": 66658085995
   },
   "libero_source": {
     "path": "third_party/LIBERO",

@@ -1,0 +1,19 @@
+{
+  "runtime": {
+    "version": "0.40.16",
+    "url": "https://github.com/ollama/ollama/releases/download/v0.40.16/ollama-linux-amd64.tar.zst",
+    "sha256": "87bfafb2acbc89b2e6a1be0a9043de6aa75fb450696f86bc426e65fc448f788d",
+    "bytes": 1545767640
+  },
+  "registry": "https://registry.ollama.ai/v2/library/qwen3-vl/blobs",
+  "blobs": {
+    "model": {
+      "sha256": "a0c1f7c1356ebc4135b6d12f726c18487669f1a7099156323d0f7b4ca91aca99",
+      "bytes": 5028391520
+    },
+    "projector": {
+      "sha256": "85aa79666ee786bcc4fe69ac343db5ad468b71ad6272c12bfd8dfb29a8bdf18a",
+      "bytes": 1162568672
+    }
+  }
+}

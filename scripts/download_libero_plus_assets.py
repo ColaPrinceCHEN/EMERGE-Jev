@@ -18,8 +18,8 @@ import time
 import requests
 from huggingface_hub import HfApi, hf_hub_url
 
-REPO = "Sylvest/LIBERO-plus"
-REVISION = "dd2bd61b7d9a6fef1abc52d606e983b41886a149"
+LOCK = json.loads((Path(__file__).resolve().parents[1] / "configs/benchmarks.lock.json").read_text())["libero_plus_assets"]
+REPO, REVISION = LOCK["repo"], LOCK["revision"]
 
 
 def atomic_json(path, data):
@@ -49,6 +49,8 @@ def main():
         REPO, revision=REVISION, files_metadata=True, timeout=60)
     item = next(f for f in info.siblings if f.rfilename == "assets.zip")
     expected_hash = item.lfs.sha256
+    if item.size != LOCK["bytes"] or expected_hash != LOCK["sha256"]:
+        raise ValueError("LIBERO-Plus asset metadata differs from configs/benchmarks.lock.json")
     destination = root / "assets.zip"
     if destination.is_file():
         if destination.stat().st_size == item.size and sha256(destination) == expected_hash:
