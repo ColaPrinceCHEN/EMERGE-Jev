@@ -5,6 +5,7 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .venv/
+.venv-robotwin*/
 artifacts/
 data/
 checkpoints/
@@ -16,4 +17,3 @@ transfer/
 *.sqlite*
 *.safetensors
 *.pt
-

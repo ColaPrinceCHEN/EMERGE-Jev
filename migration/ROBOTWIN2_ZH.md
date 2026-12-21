@@ -1,0 +1,73 @@
+# RoboTwin 2.0 双卡训练与评测
+
+在现有 LIBERO 服务器上完成安装后，直接从第二节开始。示例使用物理卡 2 和 6，按 `nvidia-smi` 修改。脚本自动读取 `configs/machine.env`，也支持在已激活的 Jev 环境里运行。
+
+## 1. 新服务器安装
+
+准备 Linux、NVIDIA 驱动、Vulkan、Git、curl、tar、zstd 和 Python 3.11。完整仿真还需要 C++ 编译器和 CUDA 12.4 开发工具包，以便编译 cuRobo。将下面的 `CUDA_HOME` 换为本机安装位置。
+
+```bash
+git clone git@github.com:ColaPrinceCHEN/EMERGE-Jev.git
+cd EMERGE-Jev
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[model]' uv huggingface_hub
+hf auth login
+hf download ColaPrince/EMERGE-Jev-LIBERO40 --local-dir checkpoints/emerge-jev-libero40
+export CUDA_HOME=/usr/local/cuda-12.4
+bash scripts/setup_robotwin2.sh
+```
+
+只训练 Jev 时可先用 `bash scripts/setup_robotwin2.sh --train-only`。完整安装会另建 `.venv-robotwin-sim` 和 `.venv-robotwin-policy`，将 [RoboTwin](https://github.com/RoboTwin-Platform/RoboTwin) 和 cuRobo 安装到 `third_party/RoboTwin`。脚本按 `configs/robotwin2.lock.json` 下载并校验[演示与仿真资产](https://huggingface.co/datasets/TianxingChen/RoboTwin2.0)、[双臂 π0.5](https://huggingface.co/SidneyXie/pi05_robotwin) 及分词器。中断后重跑安装命令即可续传。演示保留在 `data/robotwin2`，读取时直接打开 ZIP 中的 HDF5。π0.5 存放在 `checkpoints/pi05_robotwin`。
+
+## 2. 训练 Jev
+
+```bash
+bash scripts/run_robotwin2_stage1.sh --gpus 2 6 --check-only
+bash scripts/run_robotwin2_stage1.sh --gpus 2 6
+```
+
+首条命令检查文件并抽查每个任务的观测。第二条先在首卡运行本地 Qwen3-VL-8B 教师，按完整演示缓存标注，随后使用双卡训练 Jev。默认要求两张卡各有 40 GiB 可用显存。标注中断后重跑原命令即可。加 `--prepare-only` 可单独生成数据，加 `--teacher-device cpu` 可用 CPU 标注。加 `--smoke` 在独立目录用 2 条训练和 1 条验证演示试跑 6 步。
+
+| 项目 | 默认设置 |
+| --- | --- |
+| 初始化 | LIBERO-40 Jev 第 25,854 步，重新创建优化器，冻结 π0.5 |
+| 数据 | 50 个任务，每个任务 50 条 Clean 演示，编号 0–44 训练，45–49 验证 |
+| 监督 | 每局均匀取 4 帧，每帧标注完成、恢复、技能选择，训练 27,000 条，验证 3,000 条 |
+| 训练 | seed 7，一遍，全局批量 4，共 6,750 步，学习率 1e-5 |
+| 目标 | Stage 1 原有评分损失加 0.1 倍选项交叉熵，缓解迁移时选错且置信度过高导致的梯度消失 |
+| 保存 | 每 500 步保存并保留最近一个中间检查点，最后另存完整检查点 |
+
+演示没有逐帧的仿真成功标记。教师看三路图像，判断完成状态和技能，并报告可见问题。对未完成的任务，当教师报告目标不可见、抓取失败或物体滑落时，标为需要恢复并选择重新规划。教师判断完成时选择核验。图像描述和问题类别只供审查，不进入 Jev 的输入。Clean 演示主要是成功轨迹，真实失败恢复的监督可能较少。
+
+在 `artifacts/robotwin2-formal/ready.json` 查看标签分布。验证每次抽取 150 条决策，覆盖每个任务的三个节点。整局成功率需要另跑仿真。评测配置和训练配置在 `configs/robotwin2-experiment.json`，如需复现原始 Stage 1 目标，可将 `stage1_ce_weight` 设为 0 并指定新的工作目录。
+
+训练开始后查看进度，最后一行的 `step` 为当前步数。
+
+```bash
+RUN=$(cat artifacts/robotwin2-formal/latest-training-path.txt)
+tail -f "$RUN/updates.jsonl"
+```
+
+如训练中断，保留原工作目录和配置，用含 `training.pt` 的中间检查点恢复。下面的命令适用于至少完成一次定期保存的运行。
+
+```bash
+RUN=$(cat artifacts/robotwin2-formal/latest-training-path.txt)
+LAST=$(find "$RUN" -maxdepth 1 -type d -name 'checkpoint-*' | sort | tail -1)
+test -f "$LAST/training.pt" && bash scripts/run_robotwin2_stage1.sh --gpus 2 6 --resume "$LAST"
+```
+
+## 3. 评测与对照
+
+```bash
+RUN=$(cat artifacts/robotwin2-formal/latest-training-path.txt)
+bash scripts/run_robotwin2_eval.sh --gpus 2 6 --checkpoint "$RUN/checkpoint" --smoke --scene clean
+bash scripts/run_robotwin2_eval.sh --gpus 2 6 --checkpoint "$RUN/checkpoint" --work-dir artifacts/robotwin2-after
+bash scripts/run_robotwin2_eval.sh --gpus 2 6 --mode policy --work-dir artifacts/robotwin2-policy
+```
+
+首条评测跑一局敲方块。完整评测用相同的任务、场景、指令生成规则和种子比较 Jev 与独立 π0.5。省略 `--checkpoint` 可评测迁移前的 Jev，另选工作目录。默认按专家可完成的场景筛选种子，用 unseen 指令，在 Clean 和 Randomized 各测 50 个任务，每任务每场景 10 局，合计 1,000 局。可用 `--trials-per-task 100` 扩展到 10,000 局，或用 `--task adjust_bottle --scene randomized` 指定子集。每组实验固定一个 `--work-dir`，中断后原命令跳过已落盘的局。
+
+首卡执行仿真和 π0.5，第二张卡运行 Jev。独立 π0.5 对照只用首卡。策略读取头部与双腕 RGB、14 维关节状态和指令，返回 50 步绝对关节目标。Jev 读取指令、关节状态与三个视角的分区颜色摘要。Harness 将技能映射为执行 50 步、10 步后重新规划、3 步后再次核验。完成或恢复置信度高时可缩短动作段。此适配使用双臂策略重新观测与规划，未接入 LIBERO 专用的 SAM3 和 VGGT 工具。仅以仿真的 `eval_success` 判成功，沿用各任务步数上限。
+
+工作目录下的 `summary.json` 汇总成功率、成功局平均耗时、动作步数、模型调用次数和模型用时。`validation` 下逐局保存 `result.json` 和 Jev 决策记录。耗时从首个观测前计到结束，包含推理和执行，排除服务加载、专家筛选与场景重建。发布结果时应报告评测局数、指令类型和策略训练数据。该 π0.5 的模型卡记录了 27,500 条训练轨迹，不能将整套系统标注为仅用 2,500 条 Clean 演示训练。

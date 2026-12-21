@@ -1,0 +1,19 @@
+{
+  "seed": 7,
+  "embodiment": "aloha-agilex",
+  "training_scene": "demo_clean",
+  "train_per_task": 45,
+  "dev_per_task": 5,
+  "frames_per_demo": 4,
+  "training_passes": 1,
+  "batch_size": 4,
+  "stage1_ce_weight": 0.1,
+  "save_every": 500,
+  "eval_every": 500,
+  "test_scenes": ["demo_clean", "demo_randomized"],
+  "trials_per_task": 10,
+  "instruction_type": "unseen",
+  "chunk_steps": 50,
+  "replan_steps": 10,
+  "verify_steps": 3
+}

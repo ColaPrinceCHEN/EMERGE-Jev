@@ -1,0 +1,9 @@
+# Python 3.12, separate process from Jev and SAPIEN
+lerobot[pi]==0.5.1
+transformers==5.3.0
+draccus==0.10.0
+torch==2.7.1
+torchvision==0.22.1
+torchcodec==0.5.0
+sentencepiece==0.2.3
+safetensors

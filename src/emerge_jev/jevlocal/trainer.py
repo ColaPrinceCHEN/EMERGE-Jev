@@ -47,6 +47,7 @@ class TrainingConfig:
     stream_wait_seconds: int = 300
     keep_stream_checkpoints: int | None = None
     weighted_sampling: bool = False
+    stage1_ce_weight: float = 0.0
 
     def __post_init__(self):
         if isinstance(self.network, dict):
@@ -67,6 +68,9 @@ class TrainingConfig:
             raise ValueError("invalid learning rate or gradient clip")
         if self.mode in ("stage1", "rlcd") and self.network.mode != "rationale":
             raise ValueError("stage1/rlcd require rationale mode")
+        if (not math.isfinite(self.stage1_ce_weight) or self.stage1_ce_weight < 0
+                or (self.stage1_ce_weight and self.mode != "stage1")):
+            raise ValueError("stage1_ce_weight requires Stage 1 and a nonnegative finite value")
         if self.mode == "rlcd":
             if self.network.rationales < 2 or self.sf_coef <= 0 or not (self.network.checkpoint or self.resume):
                 raise ValueError("RLCD requires a stage1 checkpoint/resume, M>=2 and sf_coef>0")
@@ -181,6 +185,7 @@ def _fit(config, *, rank, world_size, device, resume_on_single_gpu=False):
         previous.setdefault("stream_wait_seconds", 300)
         previous.setdefault("keep_stream_checkpoints", None)
         previous.setdefault("weighted_sampling", False)
+        previous.setdefault("stage1_ce_weight", 0.0)
         if {k:v for k,v in current.items() if k not in ignored} != {k:v for k,v in previous.items() if k not in ignored}:
             raise ValueError("resume permits changing only out, steps, resume")
         if saved["hashes"] != hashes or (stream is None and config.steps <= saved["step"]):
@@ -244,7 +249,8 @@ def _fit(config, *, rank, world_size, device, resume_on_single_gpu=False):
             net.save(path, training_mode=config.mode, step=step, hashes=hashes,
                      train_episodes=sorted(trained_episodes),
                      gradient_estimator={"sf_coef": config.sf_coef if config.mode == "rlcd" else 0,
-                                         "diversity_weight": config.diversity_weight})
+                                         "diversity_weight": config.diversity_weight,
+                                         "stage1_ce_weight": config.stage1_ce_weight})
             torch.save({"config": asdict(config), "step": step, "hashes": hashes,
                         "optimizer": optimizer.state_dict(), "anchor": _cpu_state(anchor.model) if anchor else None,
                         "python_rng": rng.getstate(), "stream_episodes": sorted(trained_episodes) if stream else None,
@@ -279,13 +285,17 @@ def _fit(config, *, rank, world_size, device, resume_on_single_gpu=False):
             for row in batch[rank::world_size]:
                 decision = Decision.from_dict(row)
                 groups, active = net.sample(decision)
+                use_log_probs = config.mode == "sft" or config.stage1_ce_weight > 0
                 u, logp = net.forward(groups, len(active), need_logp=config.mode == "rlcd",
                                       checkpoint_backbone=config.checkpoint_backbone,
-                                      return_log_probs=config.mode == "sft")
+                                      return_log_probs=use_log_probs)
                 target = torch.tensor(target_values(row, decision), device=u.device, dtype=u.dtype)
-                if config.mode == "sft":
-                    loss = -(target * u).sum(-1).mean()
+                if use_log_probs:
+                    # Compute directly from log-softmax so saturated wrong choices retain a gradient.
+                    cross_entropy = -(target * u).sum(-1).mean()
                     u = u.exp()
+                if config.mode == "sft":
+                    loss = cross_entropy
                 else:
                     reference = None
                     if anchor:
@@ -295,6 +305,8 @@ def _fit(config, *, rank, world_size, device, resume_on_single_gpu=False):
                                      kl_beta=config.kl_beta if anchor else 0,
                                      sf_coef=config.sf_coef if config.mode == "rlcd" else 0,
                                      diversity_weight=config.diversity_weight)
+                    if config.stage1_ce_weight:
+                        loss = loss + config.stage1_ce_weight * cross_entropy
                 if not torch.isfinite(loss):
                     raise FloatingPointError("nonfinite loss")
                 (loss/config.batch_size).backward()

@@ -173,3 +173,24 @@ def test_distributed_training_resumes_with_uneven_global_batch(tiny, tmp_path):
     original_steps = [p["step"].item() for p in state["optimizer"]["state"].values()]
     single_steps = [p["step"].item() for p in state_single["optimizer"]["state"].values()]
     assert max(single_steps) == max(original_steps) + 1
+
+
+def test_stage1_optional_log_score(tiny, tmp_path):
+    train, dev = tmp_path / "train.jsonl", tmp_path / "dev.jsonl"
+    write_jsonl(train, training_rows("train"))
+    write_jsonl(dev, training_rows("dev"))
+    cfg = TrainingConfig(train=str(train), dev=str(dev), out=str(tmp_path / "baseline"),
+                         network=NetworkConfig(model_path=str(tiny), mode="rationale", rationales=2,
+                                               max_new_tokens=2, max_context_tokens=512),
+                         mode="stage1", steps=1, batch_size=1)
+    assert cfg.stage1_ce_weight == 0
+    with pytest.raises(ValueError, match="stage1_ce_weight"):
+        replace(cfg, mode="sft", stage1_ce_weight=.1)
+    fit(cfg)
+    other = replace(cfg, out=str(tmp_path / "mixed"), stage1_ce_weight=.1)
+    fit(other)
+    from emerge_jev.io import jsonl
+    before, after = [next(jsonl(Path(c.out) / "updates.jsonl")) for c in (cfg, other)]
+    assert before["proper_score"] == after["proper_score"]
+    assert before["surrogate_loss"] < after["surrogate_loss"]
+    assert before["grad_norm"] < after["grad_norm"]

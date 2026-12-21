@@ -4,7 +4,8 @@
 
 EMERGE-Jev uses a Qwen3-based decision model to score task completion,
 recovery, and skill selection. The harness turns the selected skill into
-a tool call. OpenPI π0.5 predicts the low-level robot actions.
+a tool call. The motion policy uses OpenPI π0.5 on LIBERO and a LeRobot
+π0.5 checkpoint on RoboTwin 2.0.
 
 [LIBERO-40 checkpoint](https://huggingface.co/ColaPrince/EMERGE-Jev-LIBERO40)
 · [EMERGE-Policy](https://github.com/EMERGE-Policy/EMERGE-Policy)
@@ -153,6 +154,31 @@ split. Stage 1 uses the 25,854-step LIBERO-40 initialization, 392 training
 rollouts, and 140 validation rollouts. The paired evaluation uses 2,093
 held-out variants across all seven perturbation dimensions. For the unadapted
 LIBERO-40 checkpoint, `--full-robustness` evaluates all 10,030 official variants.
+
+### Adapt and evaluate Jev on RoboTwin 2.0
+
+Follow the [RoboTwin 2.0 setup guide](migration/ROBOTWIN2_ZH.md) for the
+CUDA toolkit, isolated simulation and policy environments, and model downloads.
+After the Jev quick start, select two physical GPU indices.
+
+```bash
+bash scripts/setup_robotwin2.sh
+bash scripts/run_robotwin2_stage1.sh --gpus 2 6 --check-only
+bash scripts/run_robotwin2_stage1.sh --gpus 2 6
+RUN=$(cat artifacts/robotwin2-formal/latest-training-path.txt)
+bash scripts/run_robotwin2_eval.sh --gpus 2 6 --checkpoint "$RUN/checkpoint" --smoke --scene clean
+```
+
+The default experiment adapts the LIBERO-40 Jev checkpoint on 50 tasks.
+Each task supplies 45 training demonstrations and 5 held-out demonstrations
+from [RoboTwin Clean](https://huggingface.co/datasets/TianxingChen/RoboTwin2.0).
+A local Qwen3-VL teacher labels three decisions at four observations per
+episode. One pass over 27,000 decisions takes 6,750 updates. During evaluation,
+Jev selects how soon to reobserve and replan with the frozen
+[RoboTwin π0.5 policy](https://huggingface.co/SidneyXie/pi05_robotwin).
+Only simulator success counts. Remove `--smoke --scene clean` for 10 trials
+per task on each of Clean and Randomized. Add `--mode policy` for the
+standalone π0.5 baseline, omitting the Jev checkpoint.
 
 ## LIBERO evaluation
 
