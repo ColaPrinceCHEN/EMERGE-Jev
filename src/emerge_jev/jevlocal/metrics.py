@@ -32,3 +32,37 @@ def metrics(probabilities, targets, bins=10):
         curve.append({"coverage": accepted/n, "risk": risk, "threshold": confidence})
         area += len(group) / n * risk
     return {**out, "accuracy": agreement, "ece": ece, "aurc": area, "risk_coverage": curve}
+
+
+def decision_metrics(samples):
+    """Argmax classification plus the deployed recovery threshold on opening states."""
+    from collections import Counter
+    labels = {"completion": ("true", "false"), "recovery": ("true", "false"),
+              "skill_selection": ("observe", "object_location", "task_verification", "execute_policy")}
+    report = {}
+    for node, classes in labels.items():
+        items = [(row, p) for row, p in samples if row["node"] == node and row.get("label") in classes]
+        if not items:
+            continue
+        pairs = [(r["label"], max(p, key=p.get)) for r, p in items]
+        truth, predicted = (Counter(values) for values in zip(*pairs))
+        correct = Counter(t for t, y in pairs if t == y)
+        n = len(items)
+        stats = {"accuracy": sum(correct.values()) / n,
+                 "truth": {k: truth[k] for k in classes}, "predicted": {k: predicted[k] for k in classes},
+                 "mean_confidence": sum(max(p.values()) for _, p in items) / n}
+        if node == "recovery":
+            negatives = [p for r, p in items if r["label"] == "false" and r["state"].get("recent_history") == []]
+            stats.update(precision=correct["true"] / max(1, predicted["true"]),
+                         recall=correct["true"] / max(1, truth["true"]),
+                         f1=2 * correct["true"] / max(1, truth["true"] + predicted["true"]),
+                         predicted_true_rate=predicted["true"] / n,
+                         initial_negative_count=len(negatives),
+                         initial_false_trigger_rate=(sum(p["true"] >= .8 for p in negatives) / len(negatives)
+                                                     if negatives else None))
+        if node == "skill_selection":
+            stats.update(macro_f1=sum(2 * correct[k] / max(1, predicted[k] + truth[k])
+                                      for k in classes) / len(classes),
+                         execute_policy_rate=predicted["execute_policy"] / n)
+        report[node] = stats
+    return report

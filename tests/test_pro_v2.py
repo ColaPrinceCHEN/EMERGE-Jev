@@ -1,0 +1,99 @@
+import asyncio
+from pathlib import Path
+
+from emerge_jev.decision.harness import DecisionHarness, HarnessConfig
+from emerge_jev.decision.state import BoundAction
+from emerge_jev.jevlocal.metrics import decision_metrics
+
+
+def test_recheck_uses_each_evidence_tool_once_and_never_unmasks_motion(tmp_path):
+    used = []
+
+    class Host:
+        def snapshot(self):
+            return {"robots": {"panda": {"success": False, "done": False, "gripper_qpos": [0, 0]}}}
+
+        def actions(self, task, snapshot):
+            return [BoundAction("observe", "read", "read_file", {}),
+                    *[BoundAction(name, name, "delegate_subagent", {"agent_name": name})
+                      for name in ("object_location", "task_verification")],
+                    BoundAction("execute_policy", "move", "execute_robot_action", {})]
+
+        async def execute(self, action):
+            used.append(action.id)
+            return {"status": "success", "output": {"objects": [], "outcome": "not_achieved"}}
+
+    class Backend:
+        async def predict(self, d):
+            assert "success" not in str(d.state) and "done" not in str(d.state)
+            assert d.state["task_id"] == 0
+            if len(d.candidates) == 2:
+                true = float(d.question.startswith("Should"))
+                return {"choice": "true" if true else "false", "probabilities": {"true": true, "false": 1-true}}
+            assert not d.candidates[-1].legal
+            n = sum(c.legal for c in d.candidates)
+            return {"choice": "observe", "probabilities": {c.id: int(c.legal)/n for c in d.candidates}}
+
+    config = HarnessConfig(pro_v2=True, pro_recheck=True, libero_eval_guard=True, max_observation_repeats=1)
+    harness = DecisionHarness(Host(), Backend(), config, tmp_path)
+    result = asyncio.run(harness.run(dict(benchmark="libero-pro", instruction="move", suite="suite", task_id=0)))
+    assert used == ["object_location", "task_verification", "observe"]
+    assert result["finish_reason"] == "decision_deferred"
+
+
+def test_recovery_threshold_and_denominator():
+    samples = [({"node": "recovery", "label": label, "state": {"recent_history": []}},
+                {"true": p, "false": 1-p}) for label, p in [("false", .8), ("true", .9), ("false", .6)]]
+    r = decision_metrics(samples)["recovery"]
+    assert r["initial_false_trigger_rate"] == .5
+    assert r["precision"] == 1/3 and r["recall"] == 1 and r["f1"] == .5
+
+
+def test_pro_conflicts_and_closed_loop(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    from pro_audit import aligned, audit
+    from run_libero_perturbed import closed_loop_metrics
+    state = dict(suite="s", task_id=0, recent_history=[], robot={"robots": {"p": {"type": "panda"}}})
+    rows = [dict(uid=f"e:0:{node}", node=node, label=label, state=state)
+            for node, label in [("recovery", "true"), ("skill_selection", "execute_policy")]]
+    assert audit(rows)["counts"]["conflicts"] == 1
+    assert not aligned(rows)
+    result = closed_loop_metrics([dict(episode_key="a", termination_reason="infrastructure_error:x"),
+                                  dict(episode_key="b", termination_reason="agent_exit_0:decision_deferred",
+                                       action_steps=0, success=False, duration_s=4)])
+    assert result["infrastructure_errors"] == 1 and result["episodes"] == 1
+    assert result["deferred_rate"] == result["zero_action_failure_rate"] == 1
+
+
+def test_training_curves_ignore_partial_record(tmp_path, monkeypatch):
+    import xml.etree.ElementTree as ET
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    from plot_pro_training import plot
+    run = tmp_path / "training-1"
+    run.mkdir()
+    (run / "updates.jsonl").write_text('{"step":1,"surrogate_loss":-0.4,"validation_loss":1.0}\n{"step":')
+    plot(tmp_path)
+    assert "Step 1" in "".join(ET.parse(tmp_path / "curves.svg").getroot().itertext())
+
+
+def test_matched_pre_motion_tool_evidence(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    from pro_audit import transition_events
+    from emerge_jev.io import write_jsonl
+    from emerge_jev.decision.pro import pro_state
+    import pytest
+
+    initial = pro_state(dict(robot={"robots": {"robot": {"type": "panda", "gripper_qpos": [.02]}}},
+                             recent_history=[], task_id=0, suite="pro"))
+    trace = tmp_path / "reset.jsonl"
+    write_jsonl(trace, [dict(node="recovery", episode_id="e", initial_state_id="a",
+                            input=dict(state=initial), teacher_images=["external", "wrist"])])
+    spec = dict(key="e", initial_state_id="a")
+    after = dict(initial, recent_history=[dict(action="object_location", location_outcome="found")])
+    events = [dict(event="decision", episode_id="e", node=n, input=dict(state=after))
+              for n in ["recovery", "skill_selection"]]
+    assert len(transition_events(spec, trace, events, "object_location")) == 2
+    assert not transition_events(spec, trace, events, "task_verification")
+    after["robot"]["robots"]["libero_mujoco"]["gripper_qpos"] = [0]
+    with pytest.raises(ValueError):
+        transition_events(spec, trace, events, "object_location")

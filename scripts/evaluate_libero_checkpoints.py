@@ -338,6 +338,8 @@ def main():
     sampling = parser.add_mutually_exclusive_group()
     sampling.add_argument("--plus-per-dimension", type=int, help="Default: all remaining Plus variants")
     sampling.add_argument("--plus-per-base-task", type=int, help="Distinct variants per original LIBERO task")
+    parser.add_argument("--pro-v2", action="store_true")
+    parser.add_argument("--pro-recheck", action="store_true")
     parser.add_argument("--pro-smoke", action="store_true", help="One goal task in each Pro dimension")
     parser.add_argument("--task", action="append", nargs=2, metavar=("SUITE", "IDS"),
                         help="Select comma-separated task IDs or 'all', once per suite.")
@@ -388,6 +390,8 @@ def main():
     elif args.plus_exclude_training or args.plus_per_dimension is not None or args.plus_per_base_task is not None:
         parser.error("Plus selectors require --profile libero-plus")
     pro = args.profile == "libero-pro"
+    if (args.pro_v2 or args.pro_recheck) and (not pro or args.official_completion_only):
+        parser.error("PRO options require --profile libero-pro and learned completion")
     if pro:
         if (not args.checkpoint or args.task or args.initial_states_file or args.retry_failures_from
                 or args.followup_from or args.no_episode_timeout):
@@ -534,6 +538,10 @@ def main():
     source = ROOT / driver["libero"]["libero_source_path"]
     driver["libero"]["libero_source_path"] = str(source.absolute())
     harness_config = read_json(args.harness_config)
+    if args.pro_v2 or args.pro_recheck:
+        if not harness_config.get("libero_eval_guard") or harness_config.get("libero_official_completion"):
+            parser.error("Use configs/harness-libero-guard.json for PRO options")
+        harness_config.update(pro_v2=args.pro_v2, pro_recheck=args.pro_recheck)
     if args.max_decision_rounds is not None:
         harness_config["max_iterations"] = args.max_decision_rounds
     if args.official_completion_only:

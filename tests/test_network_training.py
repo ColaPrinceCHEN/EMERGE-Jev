@@ -195,3 +195,24 @@ def test_stage1_optional_log_score(tiny, tmp_path):
     assert before["proper_score"] == after["proper_score"]
     assert before["surrogate_loss"] < after["surrogate_loss"]
     assert before["grad_norm"] < after["grad_norm"]
+
+
+def test_stream_step_limit_resume_preserves_stage1(tiny, tmp_path):
+    from emerge_jev.jevlocal.stream import DecisionStream
+    database, dev = tmp_path / "train.sqlite", tmp_path / "dev.jsonl"
+    DecisionStream.create(database)
+    DecisionStream(database).publish(training_rows("train"), seal=True)
+    write_jsonl(dev, training_rows("dev"))
+    cfg = TrainingConfig(train=str(database), dev=str(dev), out=str(tmp_path / "first"),
+                         network=NetworkConfig(model_path=str(tiny), mode="rationale", rationales=2,
+                                               max_new_tokens=2, max_context_tokens=512),
+                         mode="stage1", stream_passes=2, stage1_ce_weight=.05, batch_size=1,
+                         stream_step_limit=1, checkpoint_backbone=True, eval_every=1)
+    first = fit(cfg)
+    assert first["steps"] == 1
+    resumed = fit(replace(cfg, out=str(tmp_path / "resumed"), resume=first["checkpoint"], stream_step_limit=2))
+    full = fit(replace(cfg, out=str(tmp_path / "full"), stream_step_limit=2))
+    assert full["steps"] == resumed["steps"] == 2
+    a, b = [JevNetwork(replace(cfg.network, checkpoint=r["checkpoint"])) for r in (resumed, full)]
+    for x, y in zip(a.model.parameters(), b.model.parameters()):
+        assert torch.equal(x, y)

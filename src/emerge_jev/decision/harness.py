@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..jevlocal.schema import Candidate, Decision, validate_prediction
+from .pro import pro_state
 from .state import observable, terminal_status, version
 
 
@@ -27,6 +28,9 @@ class HarnessConfig:
     libero_diagnostic: str | None = None
     libero_eval_guard: bool = False
     libero_official_completion: bool = False
+    pro_recheck: bool = False
+    pro_v2: bool = False
+    pro_training_tool: str | None = None
 
     def __post_init__(self):
         if self.mode not in ("active", "shadow") or self.policy_backend not in ("vla", "wam"):
@@ -93,6 +97,14 @@ class DecisionHarness:
         if (guarded or self.config.libero_diagnostic) and (self.task["benchmark"] not in benchmarks
                 or type(self.task.get("task_id")) is not int or not self.task.get("suite")):
             raise ValueError("these policies are restricted to LIBERO benchmark episodes with task metadata")
+        if (self.config.pro_v2 or self.config.pro_recheck) and (
+                self.task["benchmark"] != "libero-pro" or not self.config.libero_eval_guard):
+            raise ValueError("PRO options require guarded PRO evaluation")
+        if self.config.pro_training_tool and (
+                self.config.pro_training_tool not in ("object_location", "task_verification")
+                or not self.config.pro_v2 or self.task.get("trial") not in range(11, 16)):
+            raise ValueError("Tool capture is restricted to PRO V2 training scenes")
+        self.rechecked = set()
         self.task.setdefault("episode_id", uuid4().hex)
         self.run_id, self.history = self.external_run_id or uuid4().hex, []
         self.usage = {}
@@ -139,7 +151,15 @@ class DecisionHarness:
                  "phase_instruction": phase,
                  "robot": observable(snapshot), "state_version": version(snapshot),
                  "recent_history": self.history[-4:]}
+        if self.config.pro_v2:
+            state.update(suite=self.task["suite"], task_id=self.task["task_id"])
+            state = pro_state(state)
         return snapshot, state
+
+    def current_version(self, snapshot):
+        if self.config.pro_v2:
+            return pro_state({"robot": snapshot, "recent_history": []})["state_version"]
+        return version(snapshot)
 
     async def suggestions(self):
         snapshot, state = self.context()
@@ -182,6 +202,13 @@ class DecisionHarness:
                 actions = [replace(a, legal=False) if a.id == checked_action else a for a in actions]
                 self.record("verification_guard", state_version=state["state_version"],
                             outcome=outcome, blocked_actions=[checked_action])
+        if self.config.pro_training_tool and not self.history:
+            # Diagnostic collection restricts the initial menu to a non-motion tool.
+            name = self.config.pro_training_tool
+            actions = [replace(a, legal=False) if a.id != name or a.tool != "delegate_subagent"
+                       or a.arguments.get("agent_name") != name else a for a in actions]
+        if self.config.pro_recheck:
+            actions = [replace(a, legal=False) if (key, a.id) in self.rechecked else a for a in actions]
         decision = Decision(state, "Which bound request should execute next?", tuple(a.candidate() for a in actions))
         return snapshot, state, done, actions, decision
 
@@ -197,7 +224,7 @@ class DecisionHarness:
         used = []
         for iteration in range(1, self.config.max_iterations+1):
             snapshot, state, done, actions, decision = await self.suggestions()
-            latest_version = version(self.host.snapshot())
+            latest_version = self.current_version(self.host.snapshot())
             if latest_version != state["state_version"]:
                 self.record("stale_decision", expected=state["state_version"], actual=latest_version)
                 continue
@@ -211,7 +238,8 @@ class DecisionHarness:
                 return self.halt("repeated_observation", iteration, used)
             observation = state["phase_instruction"], state["state_version"]
             legal = {a.id: a for a in actions if a.legal}
-            handoff = (self.config.libero_eval_guard and truth is False and self.verification_attempt is not None
+            handoff = (not (self.config.pro_recheck or self.config.pro_v2) and self.config.libero_eval_guard
+                       and truth is False and self.verification_attempt is not None
                        and self.verification_attempt[0] == observation and self.verification_handoff != observation
                        and "execute_policy" in legal and legal.keys() <= {"observe", "execute_policy"})
             if handoff:
@@ -219,18 +247,27 @@ class DecisionHarness:
             else:
                 _, prediction = await self.ask("skill_selection", decision)
                 if prediction["confidence"] < self.config.acceptance_threshold:
-                    if not self.config.planner_on_low_confidence:
+                    if self.config.pro_recheck:
+                        tools = [k for k in ("object_location", "task_verification")
+                                 if k in legal and legal[k].tool == "delegate_subagent"
+                                 and legal[k].arguments.get("agent_name") == k]
+                        if not tools:
+                            return self.halt("low_confidence", iteration, used)
+                        action = legal[max(tools, key=prediction["probabilities"].get)]
+                        self.record("pro_recheck", action=action.id, confidence=prediction["confidence"])
+                    elif not self.config.planner_on_low_confidence:
                         return self.halt("low_confidence", iteration, used)
-                    plan = await self.host.plan(decision, actions)
-                    self.record("planner", **plan)
-                    for key,value in plan.get("usage", {}).items():
-                        self.usage[key] = self.usage.get(key, 0)+value
-                    action = next((a for a in legal.values() if a.id == plan.get("choice")), None)
-                    if action is None:
-                        return self.halt("planner_did_not_select_legal_binding", iteration, used)
+                    else:
+                        plan = await self.host.plan(decision, actions)
+                        self.record("planner", **plan)
+                        for key,value in plan.get("usage", {}).items():
+                            self.usage[key] = self.usage.get(key, 0)+value
+                        action = next((a for a in legal.values() if a.id == plan.get("choice")), None)
+                        if action is None:
+                            return self.halt("planner_did_not_select_legal_binding", iteration, used)
                 else:
                     action = legal[prediction["choice"]]
-            before = version(self.host.snapshot())
+            before = self.current_version(self.host.snapshot())
             if before != state["state_version"]:
                 self.record("stale_decision", selected=action.id, expected=state["state_version"], actual=before)
                 continue
@@ -238,6 +275,8 @@ class DecisionHarness:
                 self.verification_handoff = observation
                 self.record("verification_handoff", state_version=before, action=action.id,
                             outcome=self.verification_attempt[2])
+            if self.config.pro_recheck and action.id in ("object_location", "task_verification"):
+                self.rechecked.add((observation, action.id))
             started = time.perf_counter()
             if action.tool == "execute_robot_action":
                 self.verified_version = None
@@ -250,7 +289,7 @@ class DecisionHarness:
                 self.record("action_error", action=asdict(action), error=str(exc))
                 raise
             after_snapshot = self.host.snapshot()
-            after = version(after_snapshot)
+            after = self.current_version(after_snapshot)
             parsed = result
             if isinstance(result, str):
                 try:

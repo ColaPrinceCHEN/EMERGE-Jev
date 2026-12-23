@@ -53,7 +53,19 @@ def ask_teacher(url, model, timeout, items, images, *, api="ollama"):
                 for key, question in questions.items()}}
     user = {"role": "user", "content": json.dumps(content, ensure_ascii=False, separators=(",", ":"))}
     instructions = TEACHER_INSTRUCTIONS
-    if len(items) > 1:
+    if api == "pro_v2":
+        if not images or len(images) != 2:
+            raise ValueError("PRO V2 needs both camera frames")
+        instructions += (
+            " The images are the external and wrist views. The frozen policy sees both and can "
+            "approach, grasp and replan. An unfinished task, an open gripper, a new episode or an "
+            "object outside the wrist view alone is not evidence of a failure. Request recovery "
+            "only for observable obstruction, failed manipulation, stalled progress or unresolved "
+            "ambiguity requiring a tool before motion. Consider the most recent tool outcome. "
+            "Give a consistent pair: recovery=true forbids execute_policy. For recovery=false "
+            "choose a legal action making progress. Abstain on both if evidence is insufficient."
+        )
+    elif len(items) > 1:
         instructions += " Answer both questions independently and return one candidate ID per question."
     if api == "openai":
         if images:

@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 from .collect_libero_stream import CAMERAS, initial_id, policy_events
 from .libero_series import checked_pro_protocol, load_runner
-from ..io import file_hash, read_json, write_json, write_jsonl
+from ..io import jsonl, publish, file_hash, read_json, write_json, write_jsonl
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -86,6 +86,33 @@ def collect(work, split, spec, driver, protocol, budgets, *, reset_only=False):
             manager.close()
 
 
+def reuse_traces(source, work, splits, protocol):
+    """Copy complete matching episodes only. Never import a teacher cache."""
+    original = read_json(source / "collection-plan.json")
+    if original["protocol"] != protocol:
+        raise ValueError("Source protocol changed")
+    for split in ("train", "dev"):
+        old = {s["key"]: s for s in original["splits"][split]}
+        for spec in splits[split]:
+            name = spec["key"] + ".jsonl"
+            path = source / f"traces-{split}" / name
+            target = work / f"traces-{split}" / name
+            if not path.exists() or target.exists():
+                continue
+            expected = old[spec["key"]]
+            if any(expected[k] != spec[k] for k in ("initial_state_id", "instruction", "task_id", "suite")):
+                raise ValueError(f"Scene mismatch in {name}")
+            events = list(jsonl(path))
+            if not events or events[0].get("node") != "completion":
+                raise ValueError(f"Missing opening decision in {name}")
+            for event in events:
+                if event.get("event") == "decision" and (
+                        event["episode_id"] != spec["key"] or event["initial_state_id"] != spec["initial_state_id"]
+                        or event["input"]["state"]["instruction"] != spec["instruction"]):
+                    raise ValueError(f"Trace mismatch in {name}")
+            publish(target, path.read_text(encoding="utf-8"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", required=True, type=Path)
@@ -93,6 +120,8 @@ def main():
     parser.add_argument("--protocol", required=True, type=Path)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--pilot-subset", action="store_true")
+    parser.add_argument("--reuse-traces", type=Path)
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("workers must be positive")
@@ -101,6 +130,14 @@ def main():
     driver = read_json(args.driver_config)
     protocol = checked_pro_protocol(read_json(args.protocol))
     splits = plan(work, driver, protocol)
+    if args.pilot_subset:
+        # One training state per suite and dimension, two held-out dev resets.
+        selected = {}
+        for spec in splits["train"]:
+            selected.setdefault((spec["dimension_slug"], spec["base_suite"]), spec)
+        if len(selected) != 8:
+            raise ValueError("Incomplete pilot coverage")
+        splits = {"train": list(selected.values()), "dev": splits["dev"][:2]}
     write_plan(work, splits, protocol, args.driver_config)
     budgets = read_json(ROOT / "configs/libero-experiment.json")["suites"]
     print("Pro split sizes: " + ", ".join(f"{split}={len(rows)}" for split, rows in splits.items()), flush=True)
@@ -109,6 +146,8 @@ def main():
             spec = next(spec for spec in splits["dev"] if spec["dimension_slug"] == dimension)
             collect(work, "dev", spec, driver, protocol, budgets, reset_only=True)
         return
+    if args.reuse_traces:
+        reuse_traces(args.reuse_traces, work, splits, protocol)
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         for split in ("dev", "train"):
             for _ in pool.map(lambda spec: collect(work, split, spec, driver, protocol, budgets), splits[split]):

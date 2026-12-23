@@ -208,3 +208,18 @@ def test_unconfigured_server_gets_setup_hint_before_download(launcher, monkeypat
     monkeypatch.setattr(launcher, "checkpoint", lambda *args: pytest.fail("loaded weights"))
     with pytest.raises(SystemExit, match="setup_libero_pro.sh --with-eval"):
         launcher.run(SimpleNamespace(model="pro"), tmp_path)
+
+
+def test_pro_evaluation_flags_are_explicit(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    from jev_eval import build_command
+
+    args = SimpleNamespace(mode="full", gpus=[2, 4], port_base=18460, check_only=True,
+                           wait_for_gpus=False, min_free_mib=None, policy_min_free_mib=None,
+                           pro_v2=True, pro_recheck=True)
+    cmd = build_command(args, "pro", tmp_path, tmp_path)
+    assert "--pro-v2" in cmd and "--pro-recheck" in cmd
+    assert cmd[cmd.index("--trials-per-task") + 1] == "10"
+    args.pro_v2 = args.pro_recheck = False
+    cmd = build_command(args, "pro", tmp_path, tmp_path)
+    assert "--pro-v2" not in cmd and "--pro-recheck" not in cmd

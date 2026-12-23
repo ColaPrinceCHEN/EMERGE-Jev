@@ -2,6 +2,8 @@
 """Shared two-GPU Stage 1 and evaluation launcher for perturbed LIBERO suites."""
 
 import argparse
+import copy
+from math import ceil
 from contextlib import ExitStack
 from datetime import datetime
 from fcntl import flock, LOCK_EX, LOCK_NB
@@ -15,9 +17,10 @@ from time import sleep
 
 from emerge_jev.benchmarks.libero_series import checked_pro_protocol
 from emerge_jev.benchmarks.plus_protocol import checked_plus_protocol
-from emerge_jev.io import file_hash, publish, read_json, write_json
+from emerge_jev.io import jsonl, write_jsonl, file_hash, publish, read_json, write_json
 from emerge_jev.jevlocal.stream import DecisionStream
 from evaluate_libero_checkpoints import gpu_selection, server
+from pro_audit import transition_events
 from prepare_libero_perturbed import prepare, teacher_digest
 from run_libero90_stage1 import CPU_ENV, ROOT, child, require_file
 
@@ -87,6 +90,29 @@ def driver_config(args, directory):
     return freeze(directory / "driver.json", driver), discovery
 
 
+def collect_tools(args, protocol, meta, directory):
+    specs = {s["key"]: s for s in read_json(directory / "collection-plan.json")["splits"]["train"]}
+    for tool in ("object_location", "task_verification"):
+        folder = directory / f"capture-{tool}"
+        folder.mkdir(exist_ok=True)
+        capture = copy.copy(args)
+        capture.training_tool, capture.smoke, capture.pro_recheck = tool, True, True
+        evaluate(capture, protocol, meta, folder)
+        results = {r["episode_key"]: r for r in jsonl(folder / "validation/results.jsonl")}
+        if len(results) != 2:
+            raise ValueError("Incomplete training tool capture")
+        for key, row in results.items():
+            if row["termination_reason"].startswith("infrastructure_error:"):
+                raise RuntimeError(f"Inspect training tool service in {folder}")
+            trace = Path(row["attempt_dir"]) / "workspace/artifacts/decisions/trace.jsonl"
+            events = transition_events(specs[key], directory / "traces-train" / f"{key}.jsonl", jsonl(trace), tool)
+            if not events:
+                raise ValueError(f"No usable {tool} transition for {key}")
+            target = directory / "traces-train" / f"{key}.{tool}.jsonl"
+            if not target.exists():
+                write_jsonl(target, events)
+
+
 def train(args, protocol, meta, directory):
     if meta.get("training_mode") != "stage1" or meta.get("mode") != "rationale" or meta.get("calibration_protocol"):
         raise ValueError("Adaptation needs an uncalibrated rationale-mode Stage 1 initialization checkpoint")
@@ -99,6 +125,18 @@ def train(args, protocol, meta, directory):
     if args.benchmark == "libero-plus":
         collector.extend(["--canonical-libero-source", args.canonical_libero_source])
     environment = {**service_env(), **CPU_ENV}
+    if args.pro_v2:
+        if args.pilot_subset:
+            collector.append("--pilot-subset")
+        if args.reuse_traces:
+            collector.extend(["--reuse-traces", args.reuse_traces.resolve()])
+        if not (directory / "recipe.json").exists() and any(
+                (directory / name).exists() for name in ("dataset-binding.json", "ready.json", "labels-train", "labels-dev")):
+            raise ValueError("Use an independent V2 folder and --reuse-traces for original rollouts")
+        freeze(directory / "recipe.json", {"recipe": "pro-v2", "seed": protocol["seed"],
+                                            "collect_tools": args.collect_tools, "pilot_subset": args.pilot_subset})
+    elif (directory / "recipe.json").exists():
+        raise ValueError("Cannot reuse a V2 directory with the original recipe")
     if args.check_only:
         subprocess.run(collector + ["--check-only"], cwd=ROOT, env=environment, check=True)
         return
@@ -116,9 +154,13 @@ def train(args, protocol, meta, directory):
                 write_json(collected, {"plan_sha256": file_hash(directory / "collection-plan.json")})
         if read_json(collected)["plan_sha256"] != file_hash(directory / "collection-plan.json"):
             raise ValueError("The collection manifest changed")
+        if args.collect_tools:
+            collect_tools(args, protocol, meta, directory)
         prepare(directory, args.checkpoint, args.teacher_url, args.teacher_model,
-                args.label_workers, protocol, args.benchmark)
+                args.label_workers, protocol, args.benchmark, pro_v2=args.pro_v2)
     record = read_json(ready)
+    if (record.get("recipe") == "pro-v2") != args.pro_v2:
+        raise ValueError("Use a separate work directory for PRO V2")
     config = Path(record["config"])
     stream = DecisionStream(directory / "train.sqlite")
     if (record["initial_checkpoint"] != str(args.checkpoint)
@@ -132,6 +174,39 @@ def train(args, protocol, meta, directory):
         print(f"Training data is ready: {ready}", flush=True)
         return
 
+    if not args.pro_v2:
+        run_segment(args, config, directory)
+        return
+    template = read_json(config)
+    total = ceil(stream.status()[0] / template["batch_size"]) * template["stream_passes"]
+    start = checkpoint_meta(args.resume)["step"] if args.resume else 0
+    if args.pilot_steps and total < args.pilot_steps:
+        raise ValueError(f"Only {total} steps available. Use a larger split or a shorter pilot.")
+    end = args.pilot_steps or total
+    if start >= end:
+        raise ValueError("No remaining steps")
+    while start < end:
+        # Catch a motion collapse early even on a fresh full-data run.
+        stop = min(end, start + args.closed_loop_every)
+        if not args.pilot_steps and start < 100:
+            stop = min(stop, 100)
+        segment = freeze(directory / f"stage1-until-{stop}.json", dict(template, stream_step_limit=stop))
+        output = run_segment(args, segment, directory)
+        args.resume = output / "checkpoint"
+        validation = copy.copy(args)
+        validation.checkpoint = args.resume
+        validation.dev_smoke = True
+        validation.smoke = True
+        validation.mode = "eval"
+        folder = output / "closed-loop"
+        folder.mkdir()
+        summary = evaluate(validation, protocol, checkpoint_meta(args.resume), folder)
+        if summary["episodes"] != 2 or summary["zero_action_failure_rate"] or not summary["action_rate"]:
+            raise RuntimeError(f"Dev validation incomplete or zero-action failure at step {stop}. Inspect {folder}")
+        start = stop
+
+
+def run_segment(args, config, directory):
     output = directory / f"training-{datetime.now():%Y%m%d-%H%M%S-%f}"
     command = [sys.executable, ROOT / "scripts/train_jev.py", "stage1", "--gpus", *map(str, args.gpus),
                "--config", config, "--out", output, "--min-free-mib", str(args.min_free_mib)]
@@ -148,7 +223,7 @@ def train(args, protocol, meta, directory):
         if code == 0:
             require_file(output / "checkpoint/jevlocal.json")
             print(f"Final checkpoint: {output / 'checkpoint'}", flush=True)
-            return
+            return output
         if code != 3 or output.exists():
             raise RuntimeError(f"Training failed with exit code {code}. See {log}.")
         sleep(5)
@@ -162,17 +237,27 @@ def evaluate(args, protocol, meta, directory):
            "vision_url": args.teacher_url, "vision_model": args.teacher_model}
     if args.benchmark == "libero-plus":
         identity["full_robustness"] = args.full_robustness
+    if args.dev_smoke or args.pro_recheck or args.pro_v2:
+        identity.update(dev_smoke=args.dev_smoke, pro_recheck=args.pro_recheck, pro_v2=args.pro_v2)
+    if args.training_tool:
+        identity["training_tool"] = args.training_tool
     freeze(directory / "evaluation-inputs.json", identity)
     driver, discovery = driver_config(args, directory)
     harness = read_json(ROOT / "configs/harness-libero-guard.json")
+    if args.pro_recheck or args.pro_v2:
+        harness.update(pro_recheck=args.pro_recheck, pro_v2=args.pro_v2)
+    if args.training_tool:
+        harness.update(pro_training_tool=args.training_tool, max_iterations=2)
     jev_port = args.port_base + 3
     harness.update(endpoint=f"http://127.0.0.1:{jev_port}", chunk_steps=protocol["chunk_steps"])
     harness_path = freeze(directory / "harness.json", harness)
     network = freeze(directory / "network.json", {**meta["network"], "model_path": str(args.checkpoint),
                      "checkpoint": str(args.checkpoint), "device": "cuda:0"})
     output = directory / "validation"
-    budget = protocol["splits"]["test"] if args.benchmark == "libero-pro" else {
+    budget = protocol["splits"]["dev" if args.dev_smoke else "test"] if args.benchmark == "libero-pro" else {
         "start_trial": 0, "trials_per_task": 1}
+    if args.training_tool:
+        budget = protocol["splits"]["train"]
     command = [args.sim_python, "-u", "-m", "emerge_jev.benchmarks.libero_series", args.benchmark,
                "--decision-config", harness_path, "--driver-config", driver, "--output-dir", output,
                "--start-trial", str(budget["start_trial"]),
@@ -232,6 +317,25 @@ def evaluate(args, protocol, meta, directory):
                                    extra_env=service_env()))
         subprocess.run(command + ["--agent-config", agent_path], cwd=ROOT, env=environment, check=True)
     print(f"{args.benchmark} evaluation results: {output}", flush=True)
+    if args.dev_smoke:
+        summary = closed_loop_metrics(jsonl(output / "results.jsonl"))
+        write_json(directory / "closed-loop.json", summary, overwrite=True)
+        print(summary, flush=True)
+        return summary
+
+
+def closed_loop_metrics(rows):
+    latest = {r["episode_key"]: r for r in rows}
+    valid = [r for r in latest.values() if not r["termination_reason"].startswith("infrastructure_error:")]
+    n = len(valid)
+    def mean(fn):
+        return sum(fn(r) for r in valid) / n if n else None
+    return dict(episodes=n, infrastructure_errors=len(latest)-n,
+                success_rate=mean(lambda r: r["success"]),
+                action_rate=mean(lambda r: r["action_steps"] > 0),
+                zero_action_failure_rate=mean(lambda r: not r["success"] and not r["action_steps"]),
+                deferred_rate=mean(lambda r: "decision_deferred" in r["termination_reason"]),
+                mean_steps=mean(lambda r: r["action_steps"]), mean_seconds=mean(lambda r: r["duration_s"]))
 
 
 def main(benchmark):
@@ -262,7 +366,29 @@ def main(benchmark):
         parser.add_argument("--full-robustness", action="store_true",
                             help="Evaluate the unadapted checkpoint on all official Plus variants")
         parser.add_argument("--canonical-libero-source", type=Path, default=ROOT / "third_party/LIBERO")
+    parser.set_defaults(collect_tools=False, training_tool=None, pro_v2=False, pro_recheck=False, dev_smoke=False, pilot_steps=None)
+    if benchmark == "libero-pro":
+        parser.add_argument("--pilot-subset", action="store_true")
+        parser.add_argument("--reuse-traces", type=Path)
+        parser.add_argument("--collect-tools", action="store_true")
+        parser.add_argument("--pro-v2", action="store_true")
+        parser.add_argument("--pro-recheck", action="store_true")
+        parser.add_argument("--dev-smoke", action="store_true", help="Two trial-45 episodes, never test states")
+        parser.add_argument("--pilot-steps", type=int)
+        parser.add_argument("--closed-loop-every", type=int, default=3000)
     args = parser.parse_args()
+    if (args.collect_tools or getattr(args, "reuse_traces", None)) and (not args.pro_v2 or args.mode != "stage1"):
+        parser.error("--reuse-traces and --collect-tools require PRO V2 Stage 1")
+    if args.dev_smoke:
+        args.smoke = True
+    if getattr(args, "pilot_subset", False) and (not args.pilot_steps or args.collect_tools):
+        parser.error("--pilot-subset needs --pilot-steps and uses policy trajectories only")
+    if args.pilot_steps is not None and (not args.pro_v2 or args.mode != "stage1" or not 100 <= args.pilot_steps <= 500):
+        parser.error("--pilot-steps requires PRO V2 Stage 1 and 100–500 steps")
+    if args.pro_v2 and args.closed_loop_every < 1:
+        parser.error("closed-loop interval must be positive")
+    if args.pro_recheck and args.mode == "stage1" and not args.pro_v2:
+        parser.error("--pro-recheck requires evaluation or V2 validation")
     args.benchmark = benchmark
     if min(args.gpus) < 0 or len(set(args.gpus)) != 2:
         parser.error("GPU indices must be distinct and nonnegative")
@@ -294,6 +420,12 @@ def main(benchmark):
         parser.error("--full-robustness requires the LIBERO-40 Stage 1 checkpoint at step 25854")
     default = (f"{benchmark}-formal" if args.mode == "stage1" else
                f"{benchmark}-eval-step-{meta['step']:06d}-{datetime.now():%Y%m%d-%H%M%S}")
+    if args.pro_v2 and args.mode == "stage1":
+        if meta["step"] != 25854 or any(not e.startswith("libero:") for e in meta.get("train_episodes", [])):
+            parser.error("PRO V2 requires LIBERO-40 step 25854")
+        if protocol != read_json(ROOT / "configs/libero-pro-experiment.json"):
+            parser.error("PRO V2 requires the matched PRO protocol")
+        default = "libero-pro-stage1-v2-pilot" if args.pilot_subset else "libero-pro-stage1-v2"
     directory = (args.work_dir or ROOT / "artifacts" / default).expanduser().resolve()
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "launcher.lock").open("a") as lock:

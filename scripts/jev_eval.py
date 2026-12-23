@@ -163,6 +163,9 @@ def build_command(args, suite, path, out, exclude=None):
             for name in read_json(ROOT / "configs/libero-experiment.json")["profiles"][NAMES[suite]]:
                 cmd += ["--task", name, "0"]
     elif suite == "pro":
+        for flag in ("pro_v2", "pro_recheck"):
+            if getattr(args, flag, False):
+                cmd.append("--" + flag.replace("_", "-"))
         cmd += ["--start-trial", "1", "--trials-per-task", str(max(1, expected // 80))]
         if args.mode == "smoke":
             cmd += ["--pro-smoke"]
@@ -209,6 +212,8 @@ def run(args, root):
         config = {**identity, "seed": 7, "suite": suite, "episodes": expected,
                   "timeout_s": 900, "workers": 1, "settle_steps": None if suite == "robotwin" else 10,
                   "exclude_training_revision": None}
+        if suite == "pro" and (args.pro_v2 or args.pro_recheck):
+            config.update(pro_v2=args.pro_v2, pro_recheck=args.pro_recheck)
         exclude = None
         if suite == "plus":
             if args.checkpoint:
@@ -247,6 +252,8 @@ def main():
     parser.add_argument("--model", choices=(*NAMES, "both", "all"), default="both",
                         help="Benchmark preset. Pro and RoboTwin use LIBERO-40 transfer unless --checkpoint is set.")
     parser.add_argument("--checkpoint", type=Path, help="Use your own Jev checkpoint for the selected benchmark")
+    parser.add_argument("--pro-v2", action="store_true", help="Use the aligned PRO observation format")
+    parser.add_argument("--pro-recheck", action="store_true", help="Try unused legal tools on uncertain PRO choices")
     parser.add_argument("--cross", action="store_true", help="Compare 90 and Plus on both suites")
     parser.add_argument("--gpus", type=int, nargs=2, metavar=("POLICY", "JEV"))
     parser.add_argument("--min-free-mib", type=int, help="Jev GPU free memory threshold")
@@ -260,6 +267,8 @@ def main():
     group.add_argument("--plan", action="store_true", help="Print budgets only, without downloads or GPU access")
     args = parser.parse_args()
     root = args.output_root.expanduser().resolve() / args.mode
+    if (args.pro_v2 or args.pro_recheck) and args.model != "pro":
+        parser.error("--pro-v2 and --pro-recheck require --model pro")
     if args.summary:
         return summary(root)
     if args.cross and args.model != "both":

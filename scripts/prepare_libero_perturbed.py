@@ -1,6 +1,9 @@
 """Publish Jev decisions collected on LIBERO-Pro or LIBERO-Plus."""
 
+import random
 from collections import Counter
+
+from pro_audit import aligned, audit
 from concurrent.futures import ThreadPoolExecutor
 
 from transformers import AutoConfig, AutoTokenizer
@@ -22,7 +25,7 @@ def teacher_digest(address, model):
     raise ValueError(f"Run ollama pull {model} on the configured teacher server first.")
 
 
-def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, benchmark):
+def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, benchmark, *, pro_v2=False):
     manifest = work / "collection-plan.json"
     inputs = read_json(manifest)
     if inputs["protocol"] != protocol:
@@ -31,6 +34,9 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, ben
     provenance = {"profile": benchmark, "collection_sha256": file_hash(manifest),
                   "initial_checkpoint": str(checkpoint), "checkpoint_sha256": file_hash(checkpoint / "jevlocal.json"),
                   "teacher_model": teacher_model, "teacher_digest": teacher}
+    recipe = read_json(work / "recipe.json") if pro_v2 and (work / "recipe.json").is_file() else {}
+    if pro_v2:
+        provenance["recipe"] = "pro-v2"
     binding = work / "dataset-binding.json"
     if binding.exists():
         if read_json(binding) != provenance:
@@ -47,7 +53,13 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, ben
         filename = spec["key"] + ".jsonl"
         if not (work / f"traces-{split}" / filename).is_file():
             raise ValueError(f"A collected trace is missing: {filename}")
-        rows = label_episode(work, (split, filename), teacher_url, teacher, model=teacher_model, api="ollama")
+        rows = label_episode(work, (split, filename), teacher_url, teacher, model=teacher_model, api="pro_v2" if pro_v2 else "ollama")
+        if split == "train" and recipe.get("collect_tools"):
+            for tool in ("object_location", "task_verification"):
+                extra = f"{spec['key']}.{tool}.jsonl"
+                if (work / "traces-train" / extra).exists():
+                    rows.extend(label_episode(work, (split, extra), teacher_url, teacher,
+                                              model=teacher_model, api="pro_v2"))
         for row in rows:
             if (row["episode_id"], row["initial_state_id"], row["state"]["suite"], row["state"]["task_id"]) != (
                 spec["key"], spec["initial_state_id"], spec["suite"], spec["task_id"]
@@ -55,7 +67,7 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, ben
                 raise ValueError(f"Decision provenance differs from the plan: {row['uid']}")
         return rows
 
-    splits, coverage = {}, {}
+    splits, coverage, reports = {}, {}, {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for split in ("dev", "train"):
             specs = inputs["splits"][split]
@@ -69,6 +81,15 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, ben
                     print(f"Labeling {split}: {index}/{len(specs)} episodes", flush=True)
             if {row["node"] for row in rows} != {"completion", "recovery", "skill_selection"}:
                 raise ValueError(f"{split} does not contain all three decision types")
+            if pro_v2:
+                reports[split] = {"raw": audit(rows)}
+                rows = aligned(rows)
+                reports[split]["retained"] = audit(rows)
+                write_json(work / "audit.json", reports, overwrite=True)
+                initial = reports[split]["retained"]["phases"].get("initial", {})
+                if not initial.get("skill_selection/execute_policy") or (
+                        initial.get("recovery/true", 0) >= initial.get("recovery/false", 0)):
+                    raise ValueError(f"Inspect {split} initial labels in audit.json before training")
             coverage[split] = {"episodes": len(specs), "decisions": len(rows),
                                "rows_by_node": dict(Counter(row["node"] for row in rows))}
             splits[split] = rows
@@ -77,6 +98,15 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, ben
     assert_disjoint(splits["train"], splits["dev"])
     dev, database = work / "dev.jsonl", work / "train.sqlite"
     dev_rows = distributed_dev_order(splits["dev"])
+    if pro_v2:
+        random.Random(protocol["seed"]).shuffle(splits["train"])
+        # Evaluate a fixed panel across all suites, including explicit opening gates.
+        opening = [r for r in dev_rows if r["node"] == "recovery" and not r["state"]["recent_history"]]
+        rng = random.Random(protocol["seed"])
+        rng.shuffle(opening)
+        rng.shuffle(dev_rows)
+        chosen = {r["uid"] for r in opening[:32]}
+        dev_rows = opening[:32] + [r for r in dev_rows if r["uid"] not in chosen]
     if dev.exists():
         if read_rows(dev) != dev_rows:
             raise ValueError(f"The prepared dev decisions changed in {dev}")
@@ -96,6 +126,8 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, ben
                     seed=protocol["seed"], stream_passes=protocol["training_passes"],
                     checkpoint_backbone=True, keep_stream_checkpoints=1, save_every=500,
                     eval_every=500, eval_limit=min(120, len(splits["dev"])))
+    if pro_v2:
+        template.update(batch_size=2 if recipe.get("pilot_subset") else 4, learning_rate=2e-6, stage1_ce_weight=0.05, eval_every=100, save_every=500, stream_step_limit=None)
     config = work / f"stage1-{benchmark}-seed-{protocol['seed']}.json"
     write_json(config, template, overwrite=True)
     write_json(work / "ready.json", {**provenance, "config": str(config), "config_sha256": file_hash(config),

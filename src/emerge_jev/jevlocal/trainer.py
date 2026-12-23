@@ -16,7 +16,7 @@ import torch.distributed as dist
 
 from ..io import file_hash, read_json, write_json
 from .data import assert_disjoint, read_rows
-from .metrics import metrics
+from .metrics import decision_metrics, metrics
 from .network import JevNetwork, NetworkConfig
 from .objectives import proper_score, rlcd_loss
 from .schema import Decision, target_values
@@ -44,6 +44,7 @@ class TrainingConfig:
     checkpoint_backbone: bool = False
     resume: str | None = None
     stream_passes: int | None = None
+    stream_step_limit: int | None = None
     stream_wait_seconds: int = 300
     keep_stream_checkpoints: int | None = None
     weighted_sampling: bool = False
@@ -58,6 +59,8 @@ class TrainingConfig:
             raise ValueError("full-parameter training requires float32 master parameters")
         if min(self.steps, self.batch_size, self.eval_every, self.save_every, self.eval_limit) < 1:
             raise ValueError("training budgets must be positive")
+        if self.stream_step_limit is not None and (self.stream_passes is None or self.stream_step_limit < 1):
+            raise ValueError("step limit requires a stream and a positive absolute step")
         if self.stream_wait_seconds < 1 or (self.stream_passes is not None and self.stream_passes < 1):
             raise ValueError("stream passes and wait time must be positive")
         if self.keep_stream_checkpoints is not None and (self.stream_passes is None or self.keep_stream_checkpoints < 1):
@@ -83,10 +86,17 @@ class TrainingConfig:
 
 
 def evaluate_network(net, rows):
+    samples, forced, tokens = [], [], []
     probabilities, targets, nodes = [], [], {}
     for row in rows:
         d = Decision.from_dict(row)
-        p = net.predict(d)["probabilities"]
+        prediction = net.predict(d)
+        p = prediction["probabilities"]
+        if "forced_marker_rate" in prediction:
+            forced.append(prediction["forced_marker_rate"])
+        if "rationale_tokens" in prediction:
+            tokens.append(prediction["rationale_tokens"])
+        samples.append((row, p))
         ps = [p[c.id] for c in d.candidates if c.legal]
         q = target_values(row, d)
         probabilities.append(ps)
@@ -94,7 +104,11 @@ def evaluate_network(net, rows):
         group = nodes.setdefault(row["node"], ([], []))
         group[0].append(ps)
         group[1].append(q)
-    return {**metrics(probabilities, targets), "by_node": {k: metrics(*v) for k,v in nodes.items()}}
+    return {**metrics(probabilities, targets), "decisions": decision_metrics(samples),
+            "mean_confidence": sum(map(max, probabilities)) / len(samples),
+            "forced_marker_rate": sum(forced) / len(forced) if forced else None,
+            "mean_rationale_tokens": sum(tokens) / len(tokens) if tokens else None,
+            "by_node": {k: metrics(*v) for k,v in nodes.items()}}
 
 
 def _cpu_state(model):
@@ -178,7 +192,7 @@ def _fit(config, *, rank, world_size, device, resume_on_single_gpu=False):
     if config.resume:
         # Training state files are local, self-produced PyTorch artifacts.
         saved = torch.load(Path(config.resume)/"training.pt", map_location="cpu", weights_only=False)
-        ignored = {"out", "steps", "resume"}
+        ignored = {"out", "steps", "resume", "stream_step_limit"}
         current, previous = asdict(config), dict(saved["config"])
         previous.setdefault("checkpoint_backbone", False)
         previous.setdefault("stream_passes", None)
@@ -266,6 +280,8 @@ def _fit(config, *, rank, world_size, device, resume_on_single_gpu=False):
         last_step = start
         steps = count(start + 1) if stream else range(start + 1, config.steps + 1)
         for step in steps:
+            if config.stream_step_limit and step > config.stream_step_limit:
+                break
             if stream:
                 batch = stream.batch(step, config.batch_size, config.stream_passes,
                                      config.seed, config.stream_wait_seconds)
@@ -322,11 +338,12 @@ def _fit(config, *, rank, world_size, device, resume_on_single_gpu=False):
             optimizer.step()
             if rank == 0:
                 record = {"step": step, "surrogate_loss": loss_total, "proper_score": score_total, "grad_norm": float(grad)}
-                if step % config.eval_every == 0:
+                if step % config.eval_every == 0 or step == config.stream_step_limit:
                     record["dev"] = evaluate_network(net, dev[:config.eval_limit])
+                    record["validation_loss"] = record["dev"]["nll"]
                 log.write(json.dumps(record, allow_nan=False)+"\n")
                 log.flush()
-            if step % config.save_every == 0:
+            if step % config.save_every == 0 and step != config.stream_step_limit:
                 save(step, f"checkpoint-{step:06d}")
             last_step = step
         if last_step == start:
