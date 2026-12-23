@@ -63,3 +63,11 @@ bash scripts/run_libero_pro_eval.sh --gpus 6 7 --pro-v2 --pro-recheck --checkpoi
 ```bash
 bash scripts/run_jev_eval.sh full --model pro --gpus 6 7 --checkpoint "$MODEL" --pro-v2 --pro-recheck --output-root artifacts/jev-eval-pro-v2
 ```
+
+## 复核教师差异
+
+保留原始轨迹、教师注释和导出标签时，可以用下列命令对照两个目录。脚本只比较双方都已完成标注的训练和验证文件，要求轨迹文件内容和教师权重摘要相同。报告中 eventual_success 按整局最终是否有官方完成标签分组，不代表之前的每个动作都正确。unmatched 统计仅一侧有标注的决策数。
+
+```bash
+PYTHONPATH=src "$EMERGE_AGENT_PYTHON" scripts/pro_compare_labels.py "$OLD" "$NEW" artifacts/pro-teacher-comparison.json
+```

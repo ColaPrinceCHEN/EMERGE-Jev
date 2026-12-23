@@ -7,7 +7,7 @@ from pathlib import Path
 def plot(work):
     curves = {"Stage 1 training loss": [], "Validation NLL": [], "Recovery F1": [],
               "Opening false trigger rate": [], "Execute policy rate": [], "Skill macro F1": []}
-    for log in sorted(work.glob("training-*/updates.jsonl")):
+    for log in sorted(work.glob("training*/updates.jsonl")):
         for line in log.read_text().splitlines(keepends=True):
             if not line.endswith("\n"):
                 continue
