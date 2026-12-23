@@ -64,13 +64,15 @@ def aligned(rows):
     return result
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("work", type=Path)
-    work = parser.parse_args().work.resolve()
-    with sqlite3.connect((work / "train.sqlite").as_uri() + "?mode=ro", uri=True) as db:
-        train = audit(json.loads(r[0]) for r in db.execute("SELECT payload FROM rows"))
-    print(json.dumps({"train": train, "dev": audit(jsonl(work / "dev.jsonl"))}, indent=2))
+def same_reset(left, right):
+    # Different simulator camera setups produce tiny numerical differences at reset.
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(same_reset(left[k], right[k]) for k in left if k != "state_version")
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(same_reset(a, b) for a, b in zip(left, right))
+    if isinstance(left, float) and isinstance(right, float):
+        return abs(left - right) <= 1e-4
+    return left == right
 
 
 def transition_events(spec, trace, events, tool):
@@ -91,7 +93,7 @@ def transition_events(spec, trace, events, tool):
         history = state["recent_history"]
         if len(history) != 1 or history[0].get("action") != tool or history[0].get("failed"):
             continue
-        if pro_state({**state, "recent_history": []}) != initial:
+        if not same_reset(pro_state({**state, "recent_history": []}), initial):
             raise ValueError("Tool changed reset state, cannot reuse initial camera evidence")
         node = e["node"]
         group[node] = dict(event="decision", node=node, input=e["input"], episode_id=spec["key"],
@@ -100,3 +102,12 @@ def transition_events(spec, trace, events, tool):
         if len(group) == 2:
             return [group["recovery"], group["skill_selection"]]
     return []
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("work", type=Path)
+    work = parser.parse_args().work.resolve()
+    with sqlite3.connect((work / "train.sqlite").as_uri() + "?mode=ro", uri=True) as db:
+        train = audit(json.loads(r[0]) for r in db.execute("SELECT payload FROM rows"))
+    print(json.dumps({"train": train, "dev": audit(jsonl(work / "dev.jsonl"))}, indent=2))

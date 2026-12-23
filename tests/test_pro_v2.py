@@ -92,6 +92,7 @@ def test_matched_pre_motion_tool_evidence(monkeypatch, tmp_path):
     after = dict(initial, recent_history=[dict(action="object_location", location_outcome="found")])
     events = [dict(event="decision", episode_id="e", node=n, input=dict(state=after))
               for n in ["recovery", "skill_selection"]]
+    after["robot"]["robots"]["libero_mujoco"]["gripper_qpos"] = [.020015]
     assert len(transition_events(spec, trace, events, "object_location")) == 2
     assert not transition_events(spec, trace, events, "task_verification")
     after["robot"]["robots"]["libero_mujoco"]["gripper_qpos"] = [0]
