@@ -68,13 +68,14 @@ def test_forced_suffix_is_not_policy_log_probability(tiny):
     torch.testing.assert_close(logp[0], expected)
 
 
-def test_libero_prediction_compacts_old_tool_feedback_only_on_overflow(tiny):
+@pytest.mark.parametrize("benchmark", ["libero", "libero-plus", "libero-pro"])
+def test_libero_prediction_compacts_old_tool_feedback_only_on_overflow(tiny, benchmark):
     net = JevNetwork(NetworkConfig(model_path=str(tiny), mode="rationale",
                                    max_context_tokens=96, max_new_tokens=2))
     old = {"action": "object_location", "location_outcome": "found", "result": "detail " * 120}
     recent = {"action": "execute_policy", "result": "moved arm"}
     decision = Decision.from_dict({"type": "binary", "question": "Done?", "state": {
-        "benchmark": "libero", "instruction": "put mug on plate", "recent_history": [old, recent]}})
+        "benchmark": benchmark, "instruction": "put mug on plate", "recent_history": [old, recent]}})
     compact = replace(decision, state={**decision.state, "recent_history": [
         {"action": "object_location", "location_outcome": "found"}, recent]})
     expected = net.encode(compact)

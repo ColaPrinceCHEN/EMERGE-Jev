@@ -57,8 +57,10 @@ make_env EmergePolicy
 "$EMERGE_SIM_PYTHON" -m pip install -r migration/requirements-EmergePolicy.txt -r requirements-benchmarks.txt
 "$EMERGE_SIM_PYTHON" -m pip install --no-deps -e . -e "$upstream" -e "$openpi/packages/openpi-client"
 
-if [[ "$benchmark" == libero90 ]]; then
+if [[ "$benchmark" == libero90 ]] || (( with_eval )); then
   "$EMERGE_AGENT_PYTHON" scripts/libero_teacher.py
+fi
+if [[ "$benchmark" == libero90 ]]; then
   if (( ! with_eval )); then
     "$EMERGE_AGENT_PYTHON" scripts/download_libero_pro_assets.py --benchmark "$benchmark"
     printf '%s\n' 'LIBERO-90 training tools installed. The Stage 1 launcher downloads the demonstrations.'
@@ -145,5 +147,5 @@ if [[ "$benchmark" == libero-plus ]]; then
 fi
 printf '%s\n' "$benchmark assets installed."
 if [[ "$benchmark" != libero90 ]]; then
-  printf '%s\n' 'Start the local Ollama teacher before collecting labels or evaluating.'
+  printf '%s\n' 'Start Ollama for label collection or legacy evaluation. run_jev_eval.sh starts its own vision service.'
 fi

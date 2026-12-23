@@ -166,3 +166,18 @@ def test_qualified_seed_is_reset_for_policy():
     env = Env()
     assert evaluation.start_scene(api, env, {"task_name": TASK}, 0, 7, 1, "unseen") == (8, "hit the block")
     assert calls == [7, 8, 8] and env.instruction == "hit the block"
+
+
+def test_timeout_prevents_late_action(monkeypatch, tmp_path):
+    clock = [0.0]
+    monkeypatch.setattr(evaluation, "perf_counter", lambda: clock[0])
+
+    def late_prediction(*args):
+        clock[0] = 901.0
+        return np.zeros((50, 14))
+
+    monkeypatch.setattr(evaluation, "predict", late_prediction)
+    result = asyncio.run(evaluation.rollout(Scene(1), TASK, "hit the block", 7,
+                                            {**P, "episode_timeout_s": 900}, None, None, tmp_path))
+    assert not result["success"] and result["termination_reason"] == "episode_timeout"
+    assert result["steps"] == 0

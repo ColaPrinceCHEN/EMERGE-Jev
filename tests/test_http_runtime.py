@@ -63,6 +63,18 @@ def test_real_http_and_systemone_wire():
             assert client.post("/decide", json={}).status_code == 400
 
 
+def test_decision_client_retains_context_error_for_trace():
+    class OverBudget(FixtureNetwork):
+        def predict(self, decision):
+            raise ValueError("input plus reserved output exceeds context limit 2048")
+
+    with serving(OverBudget()) as url:
+        decision = Decision.from_dict({"type": "binary", "state": {}, "question": "done?"})
+        with pytest.raises(httpx.HTTPStatusError, match="HTTP 400: .*context limit 2048") as exc:
+            asyncio.run(HTTPDecisionBackend(url).predict(decision))
+        assert exc.value.response.status_code == 400
+
+
 def test_actual_emerge_runtime_uses_bound_tool_and_no_provider(tmp_path, monkeypatch):
     import Emerge.agent.loop as loop
     import Emerge.providers.factory as factory

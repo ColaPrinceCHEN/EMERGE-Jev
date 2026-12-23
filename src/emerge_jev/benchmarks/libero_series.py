@@ -10,6 +10,7 @@ import subprocess
 import sys
 from functools import lru_cache
 from pathlib import Path
+from runpy import run_path
 
 import httpx
 
@@ -86,9 +87,101 @@ def bddl_language(path):
     return " ".join(match.group(1).lower().split())
 
 
-def select_all_plus_tasks(module):
-    """Use every classified task, despite the upstream equal-count sampler."""
-    def select(categories, dimensions, **_):
+def exclude_plus_training(module, episodes):
+    """Exclude entire perturbation IDs, even for a different seed or trial."""
+    if not isinstance(episodes, list) or not episodes:
+        raise ValueError("Expected a non-empty Plus train_episodes list")
+    load_categories = module._load_task_categories
+
+    def filtered(source_path):
+        categories = load_categories(source_path)
+        excluded = set()
+        for key in episodes:
+            match = re.fullmatch(r"(\w+):(\w+):task-(\d+):trial-\d+:seed-\d+", key)
+            if not match:
+                raise ValueError(f"Invalid Plus training key: {key}")
+            dimension, suite, number = match.groups()
+            task = int(number)
+            category = categories.get(suite, {}).get(task)
+            if not category or module._dimension_slug(category) != dimension:
+                raise ValueError(f"Plus task classification changed: {key}")
+            excluded.add((suite, task))
+        for suite, task in excluded:
+            del categories[suite][task]
+        print(f"Excluded {len(excluded)} training perturbations", flush=True)
+        return categories
+
+    module._load_task_categories = filtered
+
+
+def sample_plus_by_base(categories, dimensions, base_names, variant_names, count, seed):
+    """Balance perturbations within each original task after excluding training IDs."""
+    if count < 1 or not dimensions:
+        raise ValueError("Expected a positive variant count and at least one dimension")
+    selected = {dim: {suite: [] for suite in base_names} for dim in dimensions}
+    manifest = {}
+    offset = seed
+    for suite, names in base_names.items():
+        prefixes = sorted(names, key=len, reverse=True)
+        groups = {name: {dim: [] for dim in dimensions} for name in names}
+        for index, dim in categories[suite].items():
+            if dim not in selected:
+                continue
+            variant = variant_names[suite][index].lower()
+            parent = next((name for name in prefixes if variant.startswith(name.lower() + "_")), None)
+            if parent is None:
+                raise ValueError(f"Unknown Plus base task for {suite}/{variant}")
+            groups[parent][dim].append(index)
+
+        manifest[suite] = {}
+        for name, buckets in groups.items():
+            # Rotate which dimensions receive the extra samples across tasks.
+            start = offset % len(dimensions)
+            order = dimensions[start:] + dimensions[:start]
+            offset += 1
+            for ids in buckets.values():
+                ids.sort(key=lambda i: sha256(f"{seed}:{suite}:{i}".encode()).digest())
+            chosen = []
+            while len(chosen) < count:
+                before = len(chosen)
+                for dim in order:
+                    if buckets[dim]:
+                        index = buckets[dim].pop()
+                        chosen.append(index)
+                        selected[dim][suite].append(index)
+                        if len(chosen) == count:
+                            break
+                if len(chosen) == before:
+                    raise ValueError(f"Only {before} variants available for {suite}/{name}, need {count}")
+            manifest[suite][name] = chosen
+    return selected, manifest
+
+
+def select_all_plus_tasks(module, per_base_task=None):
+    """Override the upstream equal-count sampler for full and per-base evaluation."""
+    manifest = {}
+    if per_base_task is not None:
+        project = Path(__file__).resolve().parents[3]
+        task_map = project / "third_party/LIBERO/libero/libero/benchmark/libero_suite_task_map.py"
+        canonical = run_path(str(task_map))["libero_task_map"]
+        base_names = {s: canonical[s] for s in module.LIBERO_PLUS_SUITES}
+        variant_names = {}
+        load_categories = module._load_task_categories
+
+        def load_names(source_path):
+            raw = read_json(module._task_classification_path(source_path))
+            for suite in base_names:
+                variant_names[suite] = {int(e["id"]) - 1: e["name"] for e in raw[suite]}
+            return load_categories(source_path)
+
+        module._load_task_categories = load_names
+
+    def select(categories, dimensions, *, seed, **_):
+        if per_base_task is not None:
+            selected, by_base = sample_plus_by_base(
+                categories, dimensions, base_names, variant_names, per_base_task, seed)
+            manifest.update(by_base)
+            return selected
         return {dimension: {
             suite: sorted(i for i, category in categories.get(suite, {}).items()
                           if category == dimension)
@@ -103,12 +196,16 @@ def select_all_plus_tasks(module):
         path = output_dir/"evaluation_plan.json"
         plan = read_json(path)
         plan["selection_policy"] = "all_classified_tasks"
+        if per_base_task is not None:
+            plan["selection_policy"] = "balanced_variants_per_base_task"
+            plan["variants_per_base_task"] = per_base_task
+            plan["variant_ids_by_base_task"] = manifest
         plan["actual_episodes_per_dimension"] = {
             dim: sum(len(ids) for ids in suites.values())
             for dim, suites in kwargs["selected_task_ids"].items()
         }
         module.base._atomic_write_json(path, plan)
-        print("LIBERO-Plus selection: ALL classified tasks; equal-count sampling is disabled. "
+        print(f"LIBERO-Plus selection: {plan['selection_policy']}. "
               f"Actual counts: {plan['actual_episodes_per_dimension']}", flush=True)
 
     module._select_task_ids_by_dimension = select
@@ -241,8 +338,13 @@ def main(argv=None):
                         help="LIBERO: filter episodes by key and verify their initial-state hashes")
     parser.add_argument("--no-episode-timeout", action="store_true",
                         help="LIBERO: evaluate without a rollout wall-clock limit.")
-    parser.add_argument("--all-tasks", action="store_true",
-                        help="LIBERO-Plus: evaluate every classified perturbation task")
+    plus_selection = parser.add_mutually_exclusive_group()
+    plus_selection.add_argument("--all-tasks", action="store_true",
+                                help="LIBERO-Plus: evaluate every classified perturbation task")
+    plus_selection.add_argument("--plus-per-base-task", type=int,
+                                help="LIBERO-Plus: distinct variants per original task")
+    parser.add_argument("--plus-exclude-training", type=Path,
+                        help="Exclude Plus perturbations listed in this Jev checkpoint metadata")
     parser.add_argument("--plus-holdout-protocol", type=Path,
                         help="LIBERO-Plus: restrict evaluation to the canonical test tasks")
     parser.add_argument("--canonical-libero-source", type=Path)
@@ -259,6 +361,8 @@ def main(argv=None):
     bind_evaluation_identity(output, read_json(config))
     base, module = load_runner(args.benchmark, root)
     patch_common(base, config, args.benchmark)
+    if args.plus_holdout_protocol and (args.plus_exclude_training or args.plus_per_base_task):
+        parser.error("Canonical holdout and variant sampling are separate protocols")
     if args.plus_holdout_protocol:
         if args.benchmark != "libero-plus" or args.canonical_libero_source is None:
             parser.error("A Plus holdout requires LIBERO-Plus and the canonical LIBERO source")
@@ -267,14 +371,18 @@ def main(argv=None):
         protocol = checked_plus_protocol(read_json(args.plus_holdout_protocol))
         module._load_task_categories = lambda source: split_categories(
             module, source, args.canonical_libero_source, protocol)[0]["test"]
+    if args.plus_exclude_training:
+        if args.benchmark != "libero-plus":
+            parser.error("--plus-exclude-training requires libero-plus")
+        exclude_plus_training(module, read_json(args.plus_exclude_training)["train_episodes"])
     if args.episode_selection_file:
         select_libero_episodes(base, read_json(args.episode_selection_file))
-    if args.all_tasks:
+    if args.all_tasks or args.plus_per_base_task is not None:
         if args.benchmark != "libero-plus":
-            parser.error("--all-tasks applies to LIBERO-Plus; use --full for LIBERO or --count 40 for Pro")
+            parser.error("--all-tasks and --plus-per-base-task require libero-plus")
         if any(v.split("=")[0] in ("--episodes-per-dimension", "--count") for v in remaining):
-            parser.error("--all-tasks cannot be combined with --episodes-per-dimension/--count")
-        select_all_plus_tasks(module)
+            parser.error("Cannot combine Plus task selection with --episodes-per-dimension/--count")
+        select_all_plus_tasks(module, args.plus_per_base_task)
         remaining.extend(["--episodes-per-dimension", "1"])
     if not any(v.split("=")[0] == "--driver-config" for v in remaining):
         project = Path(__file__).resolve().parents[3]

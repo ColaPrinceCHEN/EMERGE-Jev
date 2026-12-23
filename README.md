@@ -70,6 +70,27 @@ curl --fail -H 'Content-Type: application/json' \
   --data @examples/decision.json http://127.0.0.1:8231/decide
 ```
 
+## Evaluate on five benchmarks
+
+Use the [setup and evaluation guide (中文)](migration/UNIFIED_EVAL_ZH.md)
+for installation, physical GPU selection, checkpoint overrides and resume.
+The same launcher supports `40`, `90`, `pro`, `plus`, `robotwin` and
+`all`. The plan runs without model downloads or GPU access.
+
+```bash
+bash scripts/run_jev_eval.sh task20 --model all --plan
+bash scripts/run_jev_eval.sh task20 --model pro --gpus 0 1 --check-only
+bash scripts/run_jev_eval.sh task20 --model pro --gpus 0 1 --wait-for-gpus
+bash scripts/run_jev_eval.sh task20 --summary
+```
+
+`task20` uses 20 episodes per base task across conditions, seed 7 and a
+900-second rollout budget. This gives 800 LIBERO-40, 1,800 LIBERO-90,
+800 Pro, 800 Plus and 1,000 RoboTwin episodes. Pro and RoboTwin default
+to transfer from LIBERO-40. Pass `--checkpoint` to evaluate an adapted
+Jev model. Plus excludes training variants before sampling. Rerun the
+same command to resume. Reports live in `artifacts/jev-eval/task20/`.
+
 ## Training
 
 The trainer supports direct supervised decisions, rationale-based Stage 1

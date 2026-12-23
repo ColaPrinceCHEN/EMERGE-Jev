@@ -67,13 +67,14 @@ def predict(pipe, joints, images, instruction, seed, reset):
 
 async def rollout(env, task, instruction, seed, p, pipe, backend, folder):
     start = perf_counter()
+    deadline = start + p.get("episode_timeout_s", float("inf"))
     if backend:
         harness = DecisionHarness(env, backend, HarnessConfig(chunk_steps=p["chunk_steps"]), folder)
         harness.begin({"benchmark": "robotwin2", "instruction": instruction,
                        "episode_id": f"robotwin2:{folder.parent.parent.name}:{task}:{seed}"})
     calls = decisions = 0
     decision_s = policy_s = 0.
-    while not env.eval_success and env.take_action_cnt < env.step_lim:
+    while not env.eval_success and env.take_action_cnt < env.step_lim and perf_counter() < deadline:
         obs = env.get_obs()
         joints = obs["joint_action"]["vector"]
         images = {key: obs["observation"][name]["rgb"] for key, name in
@@ -84,25 +85,36 @@ async def rollout(env, task, instruction, seed, p, pipe, backend, folder):
             before = perf_counter()
             preds = {}
             for node, query in questions(state, p).items():
+                if perf_counter() >= deadline:
+                    break
                 _, preds[node] = await harness.ask(node, query)
                 decisions += 1
+            if perf_counter() >= deadline:
+                break
             selected = choose_action(preds, p)
             horizon = selected.arguments["steps"]
             harness.record("dispatch", action=selected.id, requested_steps=horizon, at_step=env.take_action_cnt)
             decision_s += perf_counter() - before
+        if perf_counter() >= deadline:
+            break
         before = perf_counter()
         chunk = predict(pipe, joints, images, instruction, seed, calls == 0)
         policy_s += perf_counter() - before
         calls += 1
         prior = env.take_action_cnt
         for action in chunk[:horizon]:
+            if perf_counter() >= deadline:
+                break
             env.take_action(action.copy(), action_type="qpos")
             if env.eval_success or env.take_action_cnt >= env.step_lim:
                 break
-        if env.take_action_cnt <= prior:
+        if env.take_action_cnt <= prior and perf_counter() < deadline:
             raise RuntimeError("RoboTwin did not execute any robot action")
-    return {"task": task, "seed": seed, "instruction": instruction, "success": bool(env.eval_success),
-            "steps": int(env.take_action_cnt), "limit": int(env.step_lim), "duration_s": perf_counter() - start,
+    end = perf_counter()
+    reason = "episode_timeout" if end >= deadline else ("success" if env.eval_success else "step_limit")
+    return {"task": task, "seed": seed, "instruction": instruction, "success": reason == "success",
+            "termination_reason": reason, "steps": int(env.take_action_cnt), "limit": int(env.step_lim),
+            "duration_s": end - start,
             "policy_calls": calls, "decision_calls": decisions, "policy_s": policy_s, "decision_s": decision_s}
 
 
@@ -190,14 +202,24 @@ def main():
                     if (row["scene"], row["task"], row["trial"]) != (scene, task, trial) or row["seed"] < next_seed:
                         raise ValueError(f"Unexpected result at {path}")
                 else:
+                    episode_start = perf_counter()
                     print(f"Checking expert and resetting {scene} {task} trial {trial}, first seed {next_seed}",
                           flush=True)
-                    seed, instruction = start_scene(api, env, cfg, trial, next_seed, plan["trials"], p["instruction_type"])
                     try:
-                        result = asyncio.run(rollout(env, task, instruction, seed, p, pipe, backend, folder))
-                    finally:
-                        api.safe_close_env(env, clear_cache=(trial + 1) % cfg["clear_cache_freq"] == 0)
-                    row = {**result, "scene": scene, "trial": trial}
+                        seed, instruction = start_scene(api, env, cfg, trial, next_seed, plan["trials"], p["instruction_type"])
+                        try:
+                            result = asyncio.run(rollout(env, task, instruction, seed, p, pipe, backend, folder))
+                        finally:
+                            api.safe_close_env(env, clear_cache=(trial + 1) % cfg["clear_cache_freq"] == 0)
+                    except Exception as exc:
+                        # Keep the failed attempt separate so resume reuses the same qualified-seed search.
+                        write_json(folder / "error.json", {
+                            "scene": scene, "task": task, "trial": trial, "success": False,
+                            "termination_reason": f"infrastructure_error:{type(exc).__name__}",
+                            "steps": 0, "duration_s": None, "episode_s": perf_counter() - episode_start,
+                        }, overwrite=True)
+                        raise
+                    row = {**result, "scene": scene, "trial": trial, "episode_s": perf_counter() - episode_start}
                     write_json(path, row)
                 next_seed = row["seed"] + 1
                 rows.append(row)

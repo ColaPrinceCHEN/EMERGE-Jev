@@ -63,7 +63,9 @@ def install_asset(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, default=6)
-    parser.add_argument("--train-only", action="store_true", help="Skip simulation assets and π0.5")
+    setup = parser.add_mutually_exclusive_group()
+    setup.add_argument("--eval-only", action="store_true", help="Skip training demonstrations")
+    setup.add_argument("--train-only", action="store_true", help="Skip simulation assets and π0.5")
     parser.add_argument("--checkouts-only", action="store_true")
     args = parser.parse_args()
     checkout(SIM, "https://github.com/RoboTwin-Platform/RoboTwin.git", LOCK["simulator"])
@@ -75,6 +77,8 @@ def main():
     source = f"https://huggingface.co/datasets/{dataset['repo']}/resolve/{dataset['revision']}"
     jobs = [(f"{source}/dataset/{task}/demo_clean.zip", DATA / f"{task}.zip", spec)
             for task, spec in dataset["demos"].items()]
+    if args.eval_only:
+        jobs = []
     if not args.train_only:
         url = f"https://huggingface.co/{policy['repo']}/resolve/{policy['revision']}"
         jobs += [(f"{url}/{name}", POLICY / name, spec) for name, spec in policy["files"].items()]

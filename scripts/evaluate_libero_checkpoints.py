@@ -53,6 +53,22 @@ def gpu_uuids(indices, min_free_mib=40960):
     return gpu_selection(indices, min_free_mib)[0]
 
 
+def evaluation_gpus(args):
+    if args.check_only:
+        return None
+    gpus, problems = gpu_selection(args.gpus, args.min_free_mib, args.policy_min_free_mib)
+    if gpus is None:
+        if args.checkpoint and not args.wait_for_gpus:
+            raise RuntimeError("Cannot start evaluation\n" + "\n".join(problems))
+        print(f"Waiting for physical GPUs {args.gpus} before starting services. "
+              + " | ".join(problems), flush=True)
+        while gpus is None:
+            sleep(5)
+            gpus, _ = gpu_selection(args.gpus, args.min_free_mib, args.policy_min_free_mib)
+    print(f"Physical GPUs {args.gpus} passed the memory check.", flush=True)
+    return gpus
+
+
 @contextmanager
 def server(command, port, gpu, log, *, health="/healthz", extra_env=None):
     with socket.socket() as listener:
@@ -65,7 +81,7 @@ def server(command, port, gpu, log, *, health="/healthz", extra_env=None):
         opener = build_opener(ProxyHandler({}))
         try:
             started = monotonic()
-            deadline, next_update = started + 600, started + 30
+            deadline, next_update = started + int(os.environ.get("EMERGE_SERVICE_TIMEOUT_S", "1200")), started + 30
             while monotonic() < deadline and proc.poll() is None:
                 try:
                     with opener.open(f"http://127.0.0.1:{port}{health}", timeout=2) as response:
@@ -209,10 +225,10 @@ def evaluate(train_seed, output, checkpoints, driver, agent, harness, gpus, task
              record_video=False, suites=None, runner_args=(), initial_states=None, trials_per_task=1,
              local_vision_cuda=False, official_initial_states=False, check_only=False,
              episode_selections=None, start_trial=0, selection_start_trial=0, workers=1,
-             ports=PORTS, vision_port=LOCAL_VISION_PORT):
+             ports=PORTS, vision_port=LOCAL_VISION_PORT, plot=True):
     agent_python = os.environ["EMERGE_AGENT_PYTHON"]
     sim_python = Path(os.environ["EMERGE_SIM_PYTHON"])
-    perception_python = str(sim_python.parents[2] / "perception_server" / "bin/python")
+    perception_python = os.environ.get("EMERGE_PERCEPTION_PYTHON", str(sim_python.parents[2] / "perception_server/bin/python"))
     pi_python = os.environ["OPENPI_PYTHON"]
     protocol = read_json(ROOT / "configs/libero-experiment.json")
     pi_port, vggt_port, sam_port, jev_port = ports
@@ -253,7 +269,7 @@ def evaluate(train_seed, output, checkpoints, driver, agent, harness, gpus, task
             destination = output / "validation" / label
             destination.mkdir(parents=True, exist_ok=True)
             network = destination / "network.json"
-            write_json(network, {**meta["network"], "checkpoint": str(checkpoint), "device": "cuda:0"},
+            write_json(network, {**meta["network"], "model_path": str(checkpoint), "checkpoint": str(checkpoint), "device": "cuda:0"},
                        overwrite=True)
             seed_jev = "import sys, torch; from emerge_jev.cli import main; torch.manual_seed(int(sys.argv[1])); main(sys.argv[2:])"
             command = [agent_python, "-c", seed_jev, str(train_seed), "serve", "--config", str(network),
@@ -265,12 +281,20 @@ def evaluate(train_seed, output, checkpoints, driver, agent, harness, gpus, task
                     results = destination / suite
                     episode_selection = episode_selections.get(suite)
                     print(f"Evaluating {label} on {suite}", flush=True)
+                    if suite == "libero-plus":
+                        selector = [suite, "--dimension", "all"]
+                    elif suite == "libero-pro":
+                        # Pro's upstream probe uses fixed ports. Our launcher already checks the actual OpenPI port.
+                        selector = [suite, "--dimension", "position", "--dimension", "task", "--skip-policy-server-check"]
+                    else:
+                        selector = ["libero", "--suite", suite, "--task-ids", task_ids,
+                                    "--max-steps", str(protocol["suites"][suite]["max_action_steps"])]
                     command = [
-                        "bash", str(ROOT / "scripts/run_libero_series.sh"), "libero",
-                        "--suite", suite, "--task-ids", task_ids, "--trials-per-task", str(trials_per_task),
+                        "bash", str(ROOT / "scripts/run_libero_series.sh"), *selector,
+                        "--trials-per-task", str(trials_per_task),
                         "--start-trial", str(selection_start_trial if episode_selection is not None else start_trial),
                         "--seed", str(train_seed), "--num-steps-wait", str(protocol["evaluation"]["settle_steps"]),
-                        "--max-steps", str(protocol["suites"][suite]["max_action_steps"]), "--workers", str(workers),
+                        "--workers", str(workers),
                         "--driver-config", str(driver), "--agent-config", str(agent),
                         "--output-dir", str(results), *runner_args,
                     ]
@@ -292,7 +316,7 @@ def evaluate(train_seed, output, checkpoints, driver, agent, harness, gpus, task
                         count = len(read_json(results / "evaluation_plan.json")["episode_keys"])
                         print(f"Verified {suite}: {count} planned episodes", flush=True)
             plotted.extend(("--checkpoint", str(meta["step"]), str(destination)))
-            if not check_only:
+            if plot and not check_only and not {"libero-plus", "libero-pro"}.intersection(suites):
                 subprocess.run([sys.executable, str(ROOT / "scripts/plot_libero_rollouts.py"),
                                 *plotted, "--out", str(output / "closed-loop.png")], check=True)
 
@@ -303,15 +327,22 @@ def main():
     parser.add_argument("--seed", type=int, help="Evaluation seed, defaults to the training run's seed")
     parser.add_argument("--gpus", type=int, nargs="+", required=True, metavar="GPU")
     parser.add_argument("--min-free-mib", type=int, default=40960, help="Required free memory on each selected GPU.")
+    parser.add_argument("--wait-for-gpus", action="store_true",
+                        help="Wait for the selected GPUs even when evaluating a saved checkpoint")
     parser.add_argument("--policy-min-free-mib", type=int,
                         help="Override free memory required on the first GPU when it runs only OpenPI.")
     parser.add_argument("--checkpoint", type=Path, help="Evaluate a saved checkpoint immediately.")
     parser.add_argument("--output-dir", type=Path)
-    parser.add_argument("--profile", choices=("libero40", "libero90", "libero130"), default="libero40",
-                        help="Choose the four standard suites, LIBERO-90, or all 130 tasks.")
+    parser.add_argument("--profile", choices=("libero40", "libero90", "libero130", "libero-plus", "libero-pro"), default="libero40")
+    parser.add_argument("--plus-exclude-training", type=Path, help="Plus training jevlocal.json to exclude")
+    sampling = parser.add_mutually_exclusive_group()
+    sampling.add_argument("--plus-per-dimension", type=int, help="Default: all remaining Plus variants")
+    sampling.add_argument("--plus-per-base-task", type=int, help="Distinct variants per original LIBERO task")
+    parser.add_argument("--pro-smoke", action="store_true", help="One goal task in each Pro dimension")
     parser.add_argument("--task", action="append", nargs=2, metavar=("SUITE", "IDS"),
                         help="Select comma-separated task IDs or 'all', once per suite.")
     parser.add_argument("--record-video", action="store_true", help="Save a video for each LIBERO episode.")
+    parser.add_argument("--no-plot", action="store_true", help="Use the unified report without rendering charts")
     scenes = parser.add_mutually_exclusive_group()
     scenes.add_argument("--initial-states-file", type=Path)
     scenes.add_argument("--official-initial-states", action="store_true",
@@ -343,6 +374,29 @@ def main():
     parser.add_argument("--port-base", type=int,
                         help="Use five consecutive local service ports starting here.")
     args = parser.parse_args()
+    plus = args.profile == "libero-plus"
+    if plus:
+        if (not args.checkpoint or not args.plus_exclude_training or args.task or args.initial_states_file
+                or args.start_trial or args.retry_failures_from or args.followup_from or args.no_episode_timeout
+                or args.trials_per_task not in (None, 1)):
+            parser.error("Plus requires --checkpoint, --plus-exclude-training and one official trial per variant")
+        if args.plus_per_dimension is not None and args.plus_per_dimension < 1:
+            parser.error("--plus-per-dimension must be positive")
+        if args.plus_per_base_task is not None and args.plus_per_base_task < 1:
+            parser.error("--plus-per-base-task must be positive")
+        args.official_initial_states = True
+    elif args.plus_exclude_training or args.plus_per_dimension is not None or args.plus_per_base_task is not None:
+        parser.error("Plus selectors require --profile libero-plus")
+    pro = args.profile == "libero-pro"
+    if pro:
+        if (not args.checkpoint or args.task or args.initial_states_file or args.retry_failures_from
+                or args.followup_from or args.no_episode_timeout):
+            parser.error("Pro requires a checkpoint and its fixed test split")
+        if args.start_trial != 1 or args.trials_per_task not in (1, 10):
+            parser.error("Pro uses test states 1-10. Specify --start-trial 1 and --trials-per-task 1 or 10")
+        args.official_initial_states = True
+    elif args.pro_smoke:
+        parser.error("--pro-smoke requires --profile libero-pro")
     ports, vision_port = PORTS, LOCAL_VISION_PORT
     if args.port_base is not None:
         if not 1024 <= args.port_base <= 65531:
@@ -402,7 +456,9 @@ def main():
         if ids != "all" and not all(i.isdecimal() and 0 <= int(i) < limit for i in ids.split(",")):
             parser.error(f"invalid task IDs for {suite}: {ids}")
         suites[suite] = ids
-    if not suites:
+    if plus or pro:
+        suites = {args.profile: "all"}
+    elif not suites:
         suites = dict.fromkeys(protocol["profiles"][args.profile], "all")
     run = args.run.resolve(strict=True) if args.run else None
     seed = args.seed if args.seed is not None else read_json(run / "config.json")["seed"]
@@ -469,7 +525,12 @@ def main():
 
     discovery = {"host": "127.0.0.1", "start_port": ports[0], "end_port": ports[2]}
     driver_path = output / "driver.json"
-    driver = read_json(ROOT / "configs/libero-local.json")
+    benchmark = args.profile if plus or pro else "libero"
+    driver = read_json(ROOT / "configs" / f"{benchmark}-local.json")
+    if pro:
+        data = Path(os.environ.get("EMERGE_DATA_ROOT", ROOT / "data")).resolve() / "benchmarks"
+        driver["libero"].update(libero_data_path=str(data / "libero-pro-data"),
+                                libero_environment_cache_path=str(data / "libero-pro-environment"))
     source = ROOT / driver["libero"]["libero_source_path"]
     driver["libero"]["libero_source_path"] = str(source.absolute())
     harness_config = read_json(args.harness_config)
@@ -516,18 +577,7 @@ def main():
                          "OPENPI_CHECKPOINT", "SAM3_CHECKPOINT", "VGGT_CHECKPOINT"):
                 if not Path(os.environ[name]).exists():
                     parser.error(f"missing {name}: {os.environ[name]}")
-            gpus = None
-        else:
-            gpus, problems = gpu_selection(args.gpus, args.min_free_mib, args.policy_min_free_mib)
-        if not args.check_only and gpus is None:
-            if args.checkpoint:
-                raise RuntimeError("Cannot start LIBERO evaluation\n" + "\n".join(problems))
-            print(f"Waiting for physical GPUs {args.gpus} to be available for the rollouts.", flush=True)
-            while gpus is None:
-                sleep(5)
-                gpus, _ = gpu_selection(args.gpus, args.min_free_mib, args.policy_min_free_mib)
-        if not args.check_only:
-            print(f"Physical GPUs {args.gpus} passed the memory check.", flush=True)
+        gpus = evaluation_gpus(args)
         if followup_source:
             suites, episode_selections = prepare_followup(followup_source, output, seed, args, suites, protocol)
             if not suites:
@@ -540,6 +590,17 @@ def main():
                        else ["--episode-timeout-s", str(args.episode_timeout_s)])
         if args.max_agent_feedback_rounds is not None:
             runner_args.extend(["--max-agent-feedback-rounds", str(args.max_agent_feedback_rounds)])
+        if plus:
+            runner_args.extend(["--plus-exclude-training", str(args.plus_exclude_training.resolve(strict=True))])
+            if args.plus_per_base_task:
+                runner_args.extend(["--plus-per-base-task", str(args.plus_per_base_task)])
+            elif args.plus_per_dimension:
+                runner_args.extend(["--episodes-per-dimension", str(args.plus_per_dimension)])
+            else:
+                runner_args.append("--all-tasks")
+        if pro:
+            runner_args.extend(["--only-task", "libero_goal_swap:0", "--only-task", "libero_goal_task:0"]
+                               if args.pro_smoke else ["--count", "40"])
         evaluate(seed, output, checkpoints, driver_path, config / "agent.json",
                  harness, gpus, record_video=args.record_video, suites=suites,
                  initial_states=initial_states, runner_args=runner_args,
@@ -547,7 +608,7 @@ def main():
                  official_initial_states=args.official_initial_states, check_only=args.check_only,
                  episode_selections=episode_selections, start_trial=args.start_trial,
                  selection_start_trial=retry_plan["start_trial"] if retry_plan else 0,
-                 workers=args.workers, ports=ports, vision_port=vision_port)
+                 workers=args.workers, ports=ports, vision_port=vision_port, plot=not args.no_plot)
 
 
 if __name__ == "__main__":

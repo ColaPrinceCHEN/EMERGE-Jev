@@ -226,7 +226,9 @@ class JevNetwork:
     def predict(self, decision, *, apply_temperature=True):
         started = time.perf_counter()
         count = self.config.rationales if self.config.readout == "mixture" else 1
-        compact_history = isinstance(decision.state, dict) and decision.state.get("benchmark") == "libero"
+        # Plus and Pro use the same bounded tool history as LIBERO, including verbose localization results.
+        compact_history = (isinstance(decision.state, dict)
+                           and decision.state.get("benchmark") in ("libero", "libero-plus", "libero-pro"))
         groups, active = self.sample(decision, count=count, compact_history=compact_history)
         u, _ = self.forward(groups, len(active), need_logp=False)
         p = u.mean(0)

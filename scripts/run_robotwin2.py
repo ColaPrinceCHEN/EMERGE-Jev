@@ -17,7 +17,7 @@ from emerge_jev.benchmarks.robotwin2 import (
 from emerge_jev.io import digest, file_hash, publish, read_json, write_json, write_jsonl
 from emerge_jev.jevlocal.data import assert_disjoint, read_rows
 from emerge_jev.jevlocal.stream import DecisionStream
-from evaluate_libero_checkpoints import gpu_selection, server
+from evaluate_libero_checkpoints import evaluation_gpus, gpu_selection, server
 from libero_teacher import teacher_files
 from run_libero90_stage1 import CPU_ENV, child, require_file
 
@@ -194,6 +194,8 @@ def train(args, p, tasks, work, meta):
 
 
 def evaluate(args, p, tasks, work, meta):
+    if args.episode_timeout_s is not None:
+        p = {**p, "episode_timeout_s": args.episode_timeout_s}
     scenes = p["test_scenes"] if args.scene == "both" else ["demo_" + args.scene]
     trials = 1 if args.smoke else args.trials_per_task or p["trials_per_task"]
     plan = {"protocol": p, "tasks": tasks, "scenes": scenes, "trials": trials, "mode": args.mode,
@@ -209,11 +211,12 @@ def evaluate(args, p, tasks, work, meta):
     command = [args.sim_python, "-u", "-m", "emerge_jev.benchmarks.robotwin2_eval", work,
                "--policy-python", args.policy_python, "--port", str(args.port_base)]
     if args.check_only:
-        subprocess.run(command + ["--check-only"], cwd=sim, check=True)
+        subprocess.run(command + ["--check-only"], cwd=sim, check=True,
+                       env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
         return
-    devices, issues = gpu_selection(args.gpus if meta else args.gpus[:1], 12288, 20480)
-    if issues:
-        raise RuntimeError("\n".join(issues))
+    if not meta:
+        args.gpus = args.gpus[:1]
+    devices = evaluation_gpus(args)
     with ExitStack() as stack:
         if meta:
             net = {**meta["network"], "model_path": str(args.checkpoint),
@@ -247,7 +250,10 @@ def main():
     parser.add_argument("--teacher-device", choices=("cpu", "gpu"), default="gpu")
     parser.add_argument("--label-workers", type=int, choices=(1, 2), default=2)
     parser.add_argument("--port-base", type=int, default=18360)
-    parser.add_argument("--min-free-mib", type=int, default=40960)
+    parser.add_argument("--min-free-mib", type=int)
+    parser.add_argument("--policy-min-free-mib", type=int, default=20480)
+    parser.add_argument("--wait-for-gpus", action="store_true")
+    parser.add_argument("--episode-timeout-s", type=int)
     parser.add_argument("--smoke", action="store_true", help="One task, small split, separate work directory")
     parser.add_argument("--task", choices=TASKS, action="append")
     parser.add_argument("--mode", choices=("jev", "policy"), default="jev")
@@ -257,6 +263,10 @@ def main():
     group.add_argument("--check-only", action="store_true")
     group.add_argument("--prepare-only", action="store_true")
     args = parser.parse_args()
+    if args.min_free_mib is None:
+        args.min_free_mib = 12288 if args.stage == "eval" else 40960
+    if args.policy_min_free_mib <= 0 or (args.episode_timeout_s is not None and args.episode_timeout_s <= 0):
+        parser.error("Use positive memory and timeout values")
     if len(set(args.gpus)) != 2 or min(args.gpus) < 0 or args.min_free_mib < 0 or not 1024 <= args.port_base <= 65535:
         parser.error("Select two distinct physical GPU indices, a valid memory threshold and port")
     if args.trials_per_task is not None and args.trials_per_task < 1:
