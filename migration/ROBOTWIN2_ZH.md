@@ -20,6 +20,29 @@ bash scripts/setup_robotwin2.sh
 
 只训练 Jev 时可先用 `bash scripts/setup_robotwin2.sh --train-only`。完整安装会另建 `.venv-robotwin-sim` 和 `.venv-robotwin-policy`，将 [RoboTwin](https://github.com/RoboTwin-Platform/RoboTwin) 和 cuRobo 安装到 `third_party/RoboTwin`。脚本按 `configs/robotwin2.lock.json` 下载并校验[演示与仿真资产](https://huggingface.co/datasets/TianxingChen/RoboTwin2.0)、[双臂 π0.5](https://huggingface.co/SidneyXie/pi05_robotwin) 及分词器。中断后重跑安装命令即可续传。演示保留在 `data/robotwin2`，读取时直接打开 ZIP 中的 HDF5。π0.5 存放在 `checkpoints/pi05_robotwin`。
 
+### 远程安装和断点续传
+
+在服务器的独立终端打开或重新接入同一个 tmux 会话。若已经能看到下载输出，直接查看进度即可。先按 Ctrl+B，再按 D 可以离开会话，下载会继续运行。
+
+```bash
+tmux new-session -A -s robotwin
+```
+
+首次运行或旧安装命令已退出时，在该会话的仓库根目录执行下面的命令。
+
+```bash
+bash scripts/setup_robotwin2.sh --train-only --workers 2
+```
+
+安装脚本通过 flock 防止重复运行。脚本默认同时下载两个文件。遇到传输中断会按现有 `.partial` 文件的字节数续传，每次取得进展都会重新计算重试次数。连续 16 次无进展、无法写入或校验失败时，脚本报错并保留已有文件。大小和 SHA-256 均通过后才发布正式文件。可在另一个终端用 `du -sh data/robotwin2` 查看占用空间。
+
+使用 VS Code Remote-SSH 时，在本机 SSH 配置中找到连接该服务器的 Host 段，加入以下两行并重新连接。它们能缓解空闲断开，无法保证网络故障期间连接持续可用。
+
+```sshconfig
+    ServerAliveInterval 15
+    ServerAliveCountMax 20
+```
+
 ## 2. 训练 Jev
 
 ```bash

@@ -2,6 +2,12 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
+mkdir -p data/robotwin2
+exec 9>>data/robotwin2/.setup.lock
+if ! flock -n 9; then
+    echo "RoboTwin setup is already running in this checkout. Check the existing terminal or tmux session." >&2
+    exit 1
+fi
 if [[ -f configs/machine.env ]]; then source configs/machine.env; fi
 export PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}"
 agent="${EMERGE_AGENT_PYTHON:-python}"
