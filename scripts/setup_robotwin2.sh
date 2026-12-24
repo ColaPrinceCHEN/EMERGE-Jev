@@ -13,6 +13,9 @@ for flag in "$@"; do
     if [[ "$flag" == --eval-only ]]; then eval_only=true; fi
     if [[ "$flag" == --train-only ]]; then train_only=true; fi
 done
+if ! command -v uv >/dev/null && [[ -x "${EMERGE_MODEL_ROOT:-$root/checkpoints}/../tools/bin/uv" ]]; then
+    export PATH="${EMERGE_MODEL_ROOT:-$root/checkpoints}/../tools/bin:$PATH"
+fi
 if ! command -v uv >/dev/null; then echo "Install uv first (python -m pip install uv)." >&2; exit 1; fi
 "$agent" scripts/setup_robotwin2.py --checkouts-only "$@"
 if [[ ! -x "$sim/bin/python" ]]; then uv venv --python 3.11 "$sim"; fi

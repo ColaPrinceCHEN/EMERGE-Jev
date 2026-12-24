@@ -3,7 +3,7 @@
 import random
 from collections import Counter
 
-from pro_audit import aligned, audit
+from pro_audit import aligned, audit, balance_train
 from concurrent.futures import ThreadPoolExecutor
 
 from transformers import AutoConfig, AutoTokenizer
@@ -61,7 +61,7 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, ben
                   "teacher_model": teacher_model, "teacher_digest": teacher}
     recipe = read_json(work / "recipe.json") if pro_v2 and (work / "recipe.json").is_file() else {}
     if pro_v2:
-        provenance["recipe"] = "pro-v2"
+        provenance["recipe"] = recipe.get("recipe", "pro-v2")
     binding = work / "dataset-binding.json"
     if binding.exists():
         if read_json(binding) != provenance:
@@ -109,6 +109,9 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, ben
             if pro_v2:
                 reports[split] = {"raw": audit(rows)}
                 rows = aligned(rows)
+                if split == "train" and recipe.get("recipe") == "pro-v3":
+                    reports[split]["before_sampling"] = audit(rows)
+                    rows = balance_train(rows)
                 reports[split]["retained"] = audit(rows)
                 write_json(work / "audit.json", reports, overwrite=True)
                 initial = reports[split]["retained"]["phases"].get("initial", {})
@@ -147,6 +150,8 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, ben
                     eval_every=500, eval_limit=min(120, len(splits["dev"])))
     if pro_v2:
         template.update(batch_size=2 if recipe.get("pilot_subset") else 4, learning_rate=2e-6, stage1_ce_weight=0.05, eval_every=100, save_every=500, stream_step_limit=None)
+    if recipe.get("recipe") == "pro-v3":
+        template["stage1_ce_weight"] = 0.0
     config = work / f"stage1-{benchmark}-seed-{protocol['seed']}.json"
     write_json(config, template, overwrite=True)
     write_json(work / "ready.json", {**provenance, "config": str(config), "config_sha256": file_hash(config),

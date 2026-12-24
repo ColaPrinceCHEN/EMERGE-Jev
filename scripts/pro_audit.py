@@ -64,6 +64,32 @@ def aligned(rows):
     return result
 
 
+def balance_train(rows):
+    """Thin long unsuccessful policy rollouts as intact decision groups, in trace order."""
+    episodes = defaultdict(dict)
+    protected = set()
+    completed = set()
+    for row in rows:
+        episode = row["episode_id"]
+        key = row["uid"].rsplit(":", 1)[0]
+        if row["node"] == "completion":
+            episodes[episode][key] = None
+            if row["label"] == "true":
+                completed.add(episode)
+        elif row["node"] == "recovery" and row["label"] == "true":
+            protected.add(key)
+    # About six policy decisions per PLUS trajectory. Keep endpoints and all
+    # non-motion tool transitions (which do not have a completion decision).
+    drop = set()
+    for episode, groups in episodes.items():
+        if episode in completed or len(groups) <= 6:
+            continue
+        keys = list(groups)
+        keep = {keys[round(i * (len(keys) - 1) / 5)] for i in range(6)}
+        drop.update(groups.keys() - keep - protected)
+    return [row for row in rows if row["uid"].rsplit(":", 1)[0] not in drop]
+
+
 def same_reset(left, right):
     # Different simulator camera setups produce tiny numerical differences at reset.
     if isinstance(left, dict) and isinstance(right, dict):

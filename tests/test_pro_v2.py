@@ -118,3 +118,56 @@ def test_validation_panel_covers_rare_labels_and_preserves_rows(monkeypatch):
     assert {r["uid"] for r in panel} == {r["uid"] for r in rows}
     assert len({(r["node"], r["label"]) for r in panel[:6]}) == 6
     assert sum(r["node"] == "skill_selection" for r in panel[:18]) == 6
+
+
+def test_pro_v3_keeps_whole_groups_and_real_evidence(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    from pro_audit import balance_train
+    rows = []
+    for episode in ("success", "timeout"):
+        for i in range(11):
+            for node in ("completion", "recovery", "skill_selection"):
+                positive = (node == "completion" and i == 10 and episode == "success") or (
+                    node == "recovery" and i == 3)
+                rows.append(dict(uid=f"{episode}:{i}:{node}", episode_id=episode, node=node,
+                                 label="true" if positive else "false"))
+    rows.append(dict(uid="timeout:after-tool:skill_selection", episode_id="timeout",
+                     node="skill_selection", label="execute_policy"))
+    kept = balance_train(rows)
+    assert kept == [r for r in rows if r["episode_id"] == "success" or
+                    r["uid"].split(":")[1] in ("0", "2", "3", "4", "6", "8", "10", "after-tool")]
+
+
+def test_pro_v3_dev_gate(monkeypatch):
+    import pytest
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    from run_libero_perturbed import check_progress, PRO_DEV_TASKS
+    assert len(set(PRO_DEV_TASKS)) == 8
+    summary = dict(episodes=8, infrastructure_errors=0, action_rate=1, zero_action_failure_rate=0, success_rate=0)
+    with pytest.raises(RuntimeError, match="No official"):
+        check_progress(summary, "dev", True)
+    summary["success_rate"] = 1/8
+    check_progress(summary, "dev", True)
+    for change in (dict(infrastructure_errors=1), dict(episodes=7), dict(zero_action_failure_rate=1/8)):
+        with pytest.raises(RuntimeError):
+            check_progress({**summary, **change}, "dev", True)
+
+
+def test_pro_v3_resume_rechecks_failed_segment(monkeypatch, tmp_path):
+    import pytest
+    from types import SimpleNamespace
+    from emerge_jev.io import file_hash, write_json
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import run_libero_perturbed as launcher
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    write_json(checkpoint / "jevlocal.json", {"step": 100})
+    folder = tmp_path / "closed-loop"
+    folder.mkdir()
+    write_json(folder / "evaluation-inputs.json", dict(pro_v3=True, dev_smoke=True, protocol={},
+               checkpoint_sha256=file_hash(checkpoint / "jevlocal.json")))
+    write_json(folder / "closed-loop.json", dict(episodes=8, infrastructure_errors=0, action_rate=1,
+               zero_action_failure_rate=0, success_rate=0))
+    monkeypatch.setattr(launcher, "checkpoint_meta", lambda _: {"step": 100})
+    with pytest.raises(RuntimeError, match="No official"):
+        launcher.validate_segment(SimpleNamespace(resume=checkpoint, pro_v3=True), {})

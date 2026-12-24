@@ -131,6 +131,8 @@ def train(args, p, tasks, work, meta):
     print(f"RoboTwin 2.0 | {len(tasks)} tasks | {counts}", flush=True)
     ready = work / "ready.json"
     if not ready.exists() or args.check_only:
+        if not args.reader_python.is_file() or not args.data.is_dir():
+            raise FileNotFoundError(f"Check {args.reader_python} and {args.data}. Run bash scripts/setup_robotwin2.sh --train-only")
         files = teacher_files()
         for path, name in zip(files[1:], ("model", "projector")):
             verify(path, spec[name])
@@ -238,7 +240,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("stage1", "eval"))
     parser.add_argument("--gpus", type=int, nargs=2, required=True, metavar=("GPU1", "GPU2"))
-    parser.add_argument("--checkpoint", type=Path, default=ROOT / "checkpoints/emerge-jev-libero40")
+    parser.add_argument("--checkpoint", type=Path, default=Path(os.environ.get("EMERGE_MODEL_ROOT", ROOT / "checkpoints")) / "emerge-jev-libero40")
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--work-dir", type=Path)
     parser.add_argument("--protocol", type=Path, default=ROOT / "configs/robotwin2-experiment.json")

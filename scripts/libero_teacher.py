@@ -37,6 +37,10 @@ def teacher_files(root=None, weights=None):
     binary = root / RUNTIME_PATH
     if not binary.is_file() and os.environ.get("LIBERO_LLAMA_SERVER"):
         binary = Path(os.environ["LIBERO_LLAMA_SERVER"]).expanduser().resolve()
+    elif not binary.is_file() and root == install_root() and os.environ.get("EMERGE_MODEL_ROOT"):
+        sibling = root.parent.parent / "ollama/lib/ollama/llama-server"
+        if sibling.is_file():
+            binary = sibling
     paths = (binary, *(root / BLOB_PATH / name for name in names))
     for path in paths:
         if not path.is_file() or not path.stat().st_size:
