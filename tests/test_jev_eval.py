@@ -121,7 +121,7 @@ def test_task20_budget_and_backends(launcher, tmp_path):
     args = SimpleNamespace(model="all", mode="task20", gpus=[5, 7], min_free_mib=None,
                            policy_min_free_mib=32768, wait_for_gpus=True, check_only=True, port_base=18460)
     assert dict((suite, model) for model, suite in launcher.jobs(args)) == {
-        "40": "40", "90": "90", "pro": "40", "plus": "plus", "robotwin": "40"}
+        "40": "40", "90": "90", "pro": "40", "plus": "plus", "robotwin": "robotwin"}
     assert sum(launcher.COUNTS["task20"].values()) == 5200
     for name, total in {"40": 800, "90": 1800, "pro": 800, "plus": 800, "robotwin": 1000}.items():
         assert launcher.COUNTS["task20"][name] == total
@@ -199,7 +199,7 @@ def test_cli_plan_needs_no_models_or_gpus(launcher, monkeypatch, capsys):
     monkeypatch.setattr(launcher, "execute", lambda *args: pytest.fail("launched evaluation"))
     launcher.main()
     output = capsys.readouterr().out
-    assert "40 -> libero-pro: 800" in output and "40 -> robotwin2: 1000" in output
+    assert "40 -> libero-pro: 800" in output and "robotwin -> robotwin2: 1000" in output
     assert "Total: 5200 episodes" in output
 
 

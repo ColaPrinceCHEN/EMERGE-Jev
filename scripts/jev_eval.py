@@ -98,8 +98,13 @@ def hash_weights(path):
 
 
 def checkpoint(model, supplied=None):
+    if model == "robotwin":
+        from emerge_jev.benchmarks.robotwin2 import latest_checkpoint, validate_episodes
+        supplied = supplied or latest_checkpoint()
     path = supplied.expanduser().resolve(strict=True) if supplied else find_checkpoint(model)
     meta = read_json(path / "jevlocal.json")
+    if model == "robotwin":
+        validate_episodes(meta)
     if (meta.get("format") != "emerge_jev.local.v1" or meta.get("training_mode") != "stage1"
             or not isinstance(meta.get("step"), int) or not isinstance(meta.get("network"), dict)):
         raise ValueError(f"Expected a Stage 1 Jev checkpoint at {path}")
@@ -135,7 +140,7 @@ def jobs(args):
         pairs = [("90", "90"), ("plus", "plus")]
         return pairs + ([("90", "plus"), ("plus", "90")] if args.cross else [])
     suites = NAMES if args.model == "all" else [args.model]
-    return [(suite if suite in MODELS else "40", suite) for suite in suites]
+    return [("40" if suite == "pro" else suite, suite) for suite in suites]
 
 
 def build_command(args, suite, path, out, exclude=None):
@@ -250,7 +255,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=COUNTS)
     parser.add_argument("--model", choices=(*NAMES, "both", "all"), default="both",
-                        help="Benchmark preset. Pro and RoboTwin use LIBERO-40 transfer unless --checkpoint is set.")
+                        help="Pro defaults to LIBERO-40. RoboTwin uses the latest formal RoboTwin Jev run.")
     parser.add_argument("--checkpoint", type=Path, help="Use your own Jev checkpoint for the selected benchmark")
     parser.add_argument("--pro-v2", action="store_true", help="Use the aligned PRO observation format")
     parser.add_argument("--pro-recheck", action="store_true", help="Try unused legal tools on uncertain PRO choices")

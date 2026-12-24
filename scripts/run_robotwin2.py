@@ -13,6 +13,7 @@ from time import sleep
 
 from emerge_jev.benchmarks.robotwin2 import (
     LOCK, ROOT, TASKS, expected_counts, protocol, verify,
+    TRAIN_DIR, base_path, latest_checkpoint, validate_episodes,
 )
 from emerge_jev.io import file_hash, publish, read_json, write_json
 from robotwin2_stream import OnlineLabels, checked_config
@@ -37,6 +38,7 @@ def checkpoint(path):
         require_file(path / name)
     if meta["format"] != "emerge_jev.local.v1" or meta["training_mode"] != "stage1":
         raise ValueError("Use a Jev Stage 1 checkpoint")
+    validate_episodes(meta)
     return meta
 
 
@@ -58,14 +60,20 @@ def teacher(work, port, files, gpu=None):
     return server(command, port, gpu or "", work / "teacher.log", health="/health", extra_env=env)
 
 
-def train(args, p, tasks, work, meta):
-    if meta.get("calibration_protocol") or meta["mode"] != "rationale":
-        raise ValueError("Adapt from an uncalibrated rationale-mode checkpoint")
-    network = {**meta["network"], "model_path": str(args.checkpoint), "checkpoint": str(args.checkpoint)}
+def initial_network():
+    path = base_path()
+    for name, spec in LOCK["jev_base"]["files"].items():
+        verify(path / name, spec)
+    network = read_json(ROOT / "configs/train-stage1-a100.json")["network"]
+    return {**network, "model_path": str(path), "checkpoint": None}
+
+
+def train(args, p, tasks, work):
+    network = initial_network()
     counts = expected_counts(p, tasks, args.smoke)
     spec = read_json(ROOT / "configs/libero-teacher.lock.json")["blobs"]
-    plan = {"recipe": "robotwin2-v4", "protocol": p, "tasks": tasks, "smoke": args.smoke, "data": str(args.data),
-            "checkpoint": str(args.checkpoint), "checkpoint_meta": file_hash(args.checkpoint / "jevlocal.json"),
+    plan = {"recipe": "robotwin2-v5", "protocol": p, "tasks": tasks, "smoke": args.smoke, "data": str(args.data),
+            "network": network, "base_revision": LOCK["jev_base"]["revision"],
             "dataset": LOCK["dataset"]["revision"], "teacher_sha256": spec["model"]["sha256"],
             "projector_sha256": spec["projector"]["sha256"], "counts": counts}
     bind(work / "plan.json", plan)
@@ -206,7 +214,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("stage1", "eval"))
     parser.add_argument("--gpus", type=int, nargs=2, required=True, metavar=("GPU1", "GPU2"))
-    parser.add_argument("--checkpoint", type=Path, default=Path(os.environ.get("EMERGE_MODEL_ROOT", ROOT / "checkpoints")) / "emerge-jev-libero40")
+    parser.add_argument("--checkpoint", type=Path, help="RoboTwin Jev evaluation only. Defaults to the latest formal run.")
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--work-dir", type=Path)
     parser.add_argument("--protocol", type=Path, default=ROOT / "configs/robotwin2-experiment.json")
@@ -250,7 +258,10 @@ def main():
     if args.resume:
         args.resume = args.resume.resolve()
         require_file(args.resume / "training.pt")
-    for key in ("checkpoint", "data", "policy"):
+        checkpoint(args.resume)
+    if args.checkpoint and (args.stage != "eval" or args.mode != "jev"):
+        parser.error("--checkpoint is only for Jev evaluation. Stage 1 starts from Qwen3-1.7B or uses --resume.")
+    for key in ("data", "policy"):
         setattr(args, key, getattr(args, key).expanduser().resolve())
     args.sim_python = args.sim_python.absolute()
     args.reader_python = (args.reader_python or args.sim_python).absolute()
@@ -258,17 +269,23 @@ def main():
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1,localhost"
     tasks = args.task or (["beat_block_hammer"] if args.smoke else list(TASKS))
     p = protocol(args.protocol)
-    meta = checkpoint(args.checkpoint) if args.mode == "jev" else None
-    profile = "formal" if args.stage == "stage1" else f"eval-{args.mode}-{datetime.now():%Y%m%d-%H%M%S}"
+    meta = None
+    if args.stage == "eval" and args.mode == "jev":
+        args.checkpoint = (args.checkpoint or latest_checkpoint()).expanduser().resolve()
+        meta = checkpoint(args.checkpoint)
+    default = TRAIN_DIR if args.stage == "stage1" else ROOT / "artifacts" / f"robotwin2-eval-{args.mode}-{datetime.now():%Y%m%d-%H%M%S}"
     if args.smoke:
-        profile += "-smoke"
+        default = default.with_name(default.name + "-smoke")
     elif args.task:
-        profile += "-subset"
-    work = (args.work_dir or ROOT / "artifacts" / f"robotwin2-{profile}").resolve()
+        default = default.with_name(default.name + "-subset")
+    work = (args.work_dir or default).resolve()
     work.mkdir(parents=True, exist_ok=True)
     with (work / "launcher.lock").open("a") as lock:
         flock(lock, LOCK_EX | LOCK_NB)
-        (train if args.stage == "stage1" else evaluate)(args, p, tasks, work, meta)
+        if args.stage == "stage1":
+            train(args, p, tasks, work)
+        else:
+            evaluate(args, p, tasks, work, meta)
 
 
 if __name__ == "__main__":

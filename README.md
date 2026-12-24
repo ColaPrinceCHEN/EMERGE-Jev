@@ -86,9 +86,9 @@ bash scripts/run_jev_eval.sh task20 --summary
 
 `task20` uses 20 episodes per base task across conditions, seed 7 and a
 900-second rollout budget. This gives 800 LIBERO-40, 1,800 LIBERO-90,
-800 Pro, 800 Plus and 1,000 RoboTwin episodes. Pro and RoboTwin default
-to transfer from LIBERO-40. Pass `--checkpoint` to evaluate an adapted
-Jev model. Plus excludes training variants before sampling. Rerun the
+800 Pro, 800 Plus and 1,000 RoboTwin episodes. Pro defaults to LIBERO-40.
+RoboTwin uses the latest formal RoboTwin Jev run or an explicit
+RoboTwin `--checkpoint`. Plus excludes training variants before sampling. Rerun the
 same command to resume. Reports live in `artifacts/jev-eval/task20/`.
 
 ## Training
@@ -176,21 +176,21 @@ rollouts, and 140 validation rollouts. The paired evaluation uses 2,093
 held-out variants across all seven perturbation dimensions. For the unadapted
 LIBERO-40 checkpoint, `--full-robustness` evaluates all 10,030 official variants.
 
-### Adapt and evaluate Jev on RoboTwin 2.0
+### Train and evaluate Jev on RoboTwin 2.0
 
 Follow the [RoboTwin 2.0 setup guide](migration/ROBOTWIN2_ZH.md) for the
 CUDA toolkit, isolated simulation and policy environments, and model downloads.
-After the Jev quick start, select two physical GPU indices.
+Install the Jev Python environment and select two physical GPU indices.
 
 ```bash
 bash scripts/setup_robotwin2.sh
 bash scripts/run_robotwin2_stage1.sh --gpus 2 6 --check-only
 bash scripts/run_robotwin2_stage1.sh --gpus 2 6
-RUN=$(cat artifacts/robotwin2-formal/latest-training-path.txt)
+RUN=$(cat artifacts/robotwin2-qwen-formal/latest-training-path.txt)
 bash scripts/run_robotwin2_eval.sh --gpus 2 6 --checkpoint "$RUN/checkpoint" --smoke --scene clean
 ```
 
-The default experiment adapts the LIBERO-40 Jev checkpoint on 50 tasks.
+RoboTwin Stage 1 starts independently from Qwen3-1.7B on 50 tasks.
 Each task supplies 45 training demonstrations and 5 held-out demonstrations
 from [RoboTwin Clean](https://huggingface.co/datasets/TianxingChen/RoboTwin2.0).
 A local Qwen3-VL teacher labels three decisions at four observations per

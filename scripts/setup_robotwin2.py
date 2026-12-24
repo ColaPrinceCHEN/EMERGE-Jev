@@ -8,7 +8,7 @@ import sys
 from threading import Event
 from zipfile import ZipFile
 
-from emerge_jev.benchmarks.robotwin2 import LOCK, ROOT, verify
+from emerge_jev.benchmarks.robotwin2 import LOCK, ROOT, base_path, verify
 
 SIM = ROOT / "third_party/RoboTwin"
 DATA = ROOT / "data/robotwin2"
@@ -119,6 +119,11 @@ def main():
             for task, spec in dataset["demos"].items()]
     if args.eval_only:
         jobs = []
+    else:
+        base = LOCK["jev_base"]
+        url = f"https://huggingface.co/{base['repo']}/resolve/{base['revision']}"
+        target = base_path()
+        jobs += [(f"{url}/{name}", target / name, spec) for name, spec in base["files"].items()]
     if not args.train_only:
         url = f"https://huggingface.co/{policy['repo']}/resolve/{policy['revision']}"
         jobs += [(f"{url}/{name}", POLICY / name, spec) for name, spec in policy["files"].items()]

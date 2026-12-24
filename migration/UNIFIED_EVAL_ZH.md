@@ -37,11 +37,11 @@ bash scripts/run_jev_eval.sh task20 --model "$MODEL" --gpus "${GPUS[@]}" --wait-
 | `90` | LIBERO-90 | 90 第 19,394 步 | 90 个任务，各取初始状态 0–19 | 1 | 90 | 1,800 | 4,500 |
 | `pro` | LIBERO-PRO | 40 迁移 | Position、Task 各取状态 1–10 | 2 | 80 | 800 | 800 |
 | `plus` | LIBERO-Plus | Plus 第 5,394 步 | 排除训练变体，跨七类扰动均衡抽取 20 个不同变体 | 7 | 84 | 800 | 9,638 |
-| `robotwin` | RoboTwin 2.0 | 40 迁移 | 50 个任务，Clean 和 Randomized 各 10 局 | 2 | 100 | 1,000 | 5,000 |
+| `robotwin` | RoboTwin 2.0 | 本机最近一次独立训练的 RoboTwin Jev | 50 个任务，Clean 和 Randomized 各 10 局 | 2 | 100 | 1,000 | 5,000 |
 
 Pro 使用固定留出划分。Plus 的默认权重排除 392 个训练变体，每个入选变体只跑一次。RoboTwin 使用双臂 π0.5、unseen 指令和专家可完成的初始场景。不同环境的任务、控制器和动作步含义不同，建议在各基准内比较方法，并注明所用权重。
 
-如需评测本机训练好的 Pro 或 RoboTwin 权重，请显式指定包含 `jevlocal.json` 的 Stage 1 目录。自定义权重按内容单独保存结果。Plus 自定义权重还需包含训练变体清单 `train_episodes`。
+RoboTwin 默认读取 `artifacts/robotwin2-qwen-formal/latest-training-path.txt` 指向的运行目录下的最终权重。若需指定其他 RoboTwin 或 Pro 权重，请使用 `--checkpoint` 指定包含 `jevlocal.json` 的 Stage 1 目录。自定义权重按内容单独保存结果。Plus 自定义权重还需包含训练变体清单 `train_episodes`。
 
 ```bash
 RUN=$(cat artifacts/libero-pro-formal/latest-training-path.txt)

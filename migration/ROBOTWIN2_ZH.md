@@ -1,6 +1,6 @@
 # RoboTwin 2.0 双卡训练与评测
 
-在现有 LIBERO 服务器上完成安装后，直接从第二节开始。示例使用物理卡 2 和 6，按 `nvidia-smi` 修改。脚本自动读取 `configs/machine.env`，也支持在已激活的 Jev 环境里运行。
+可复用已有 Jev Python 环境，首次使用仍需运行 RoboTwin 安装脚本。示例使用物理卡 2 和 6，按 `nvidia-smi` 修改。脚本自动读取 `configs/machine.env`，也支持在已激活的 Jev 环境里运行。
 
 ## 1. 新服务器安装
 
@@ -13,12 +13,13 @@ python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[model]' uv huggingface_hub
 hf auth login
-hf download ColaPrince/EMERGE-Jev-LIBERO40 --local-dir checkpoints/emerge-jev-libero40
 export CUDA_HOME=/usr/local/cuda-12.4
 bash scripts/setup_robotwin2.sh
 ```
 
-只训练 Jev 时可先用 `bash scripts/setup_robotwin2.sh --train-only`。完整安装会另建 `.venv-robotwin-sim` 和 `.venv-robotwin-policy`，将 [RoboTwin](https://github.com/RoboTwin-Platform/RoboTwin) 和 cuRobo 安装到 `third_party/RoboTwin`。脚本按 `configs/robotwin2.lock.json` 下载并校验[演示与仿真资产](https://huggingface.co/datasets/TianxingChen/RoboTwin2.0)、[双臂 π0.5](https://huggingface.co/SidneyXie/pi05_robotwin) 及分词器。中断后重跑安装命令即可续传。演示保留在 `data/robotwin2`，读取时直接打开 ZIP 中的 HDF5。π0.5 存放在 `checkpoints/pi05_robotwin`。
+只训练 Jev 时可先用 `bash scripts/setup_robotwin2.sh --train-only`。完整安装会另建 `.venv-robotwin-sim` 和 `.venv-robotwin-policy`，将 [RoboTwin](https://github.com/RoboTwin-Platform/RoboTwin) 和 cuRobo 安装到 `third_party/RoboTwin`。脚本按 `configs/robotwin2.lock.json` 下载并校验[原始 Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B)、[演示与仿真资产](https://huggingface.co/datasets/TianxingChen/RoboTwin2.0)、[双臂 π0.5](https://huggingface.co/SidneyXie/pi05_robotwin) 及分词器。中断后重跑安装命令即可续传。演示保留在 `data/robotwin2`，读取时直接打开 ZIP 中的 HDF5。π0.5 存放在 `checkpoints/pi05_robotwin`。
+
+训练底座优先使用 `EMERGE_JEV_MODEL_PATH`，否则使用 `EMERGE_MODEL_ROOT` 下的 `Qwen3-1.7B`，默认目录为 `checkpoints/Qwen3-1.7B`。安装和训练均校验锁定版本。旧版迁移实验保留在原目录，独立训练使用新目录。
 
 ### 远程安装和断点续传
 
@@ -54,28 +55,28 @@ bash scripts/run_robotwin2_stage1.sh --gpus 2 6
 
 | 项目 | 默认设置 |
 | --- | --- |
-| 初始化 | LIBERO-40 Jev 第 25,854 步，重新创建优化器，冻结 π0.5 |
+| 初始化 | 从原始 Qwen3-1.7B 独立训练 Jev，新建优化器。π0.5 仅用于仿真评测 |
 | 数据 | 50 个任务，每个任务 50 条 Clean 演示，编号 0–44 训练，45–49 验证 |
 | 监督 | 每局均匀取 4 帧，每帧标注完成、恢复、技能选择，训练 27,000 条，验证 3,000 条 |
 | 训练 | seed 7，一遍，全局批量 4，共 6,750 步，学习率 1e-5 |
-| 目标 | Stage 1 原有评分损失加 0.1 倍选项交叉熵，缓解迁移时选错且置信度过高导致的梯度消失 |
+| 目标 | Stage 1 原有评分损失加 0.1 倍选项交叉熵，缓解选错且置信度过高导致的梯度消失 |
 | 保存 | 每 500 步保存并保留最近一个中间检查点，最后另存完整检查点 |
 
 演示没有逐帧的仿真成功标记。教师看三路图像，判断完成状态和技能，并报告可见问题。对未完成的任务，当教师报告目标不可见、抓取失败或物体滑落时，标为需要恢复并选择重新规划。教师判断完成时选择核验。图像描述和问题类别只供审查，不进入 Jev 的输入。Clean 演示主要是成功轨迹，真实失败恢复的监督可能较少。
 
-在 `artifacts/robotwin2-formal/ready.json` 查看标签分布。每 500 步离线验证至多 150 条决策。每个任务首条开发演示都就绪后可用预览集，全部开发演示就绪后切换为正式验证集。两者都覆盖每个任务的三个节点，未就绪时跳过该轮。整局成功率需要另跑仿真。评测配置和训练配置在 `configs/robotwin2-experiment.json`，如需复现原始 Stage 1 目标，可将 `stage1_ce_weight` 设为 0 并指定新的工作目录。
+在 `artifacts/robotwin2-qwen-formal/ready.json` 查看标签分布。每 500 步离线验证至多 150 条决策。每个任务首条开发演示都就绪后可用预览集，全部开发演示就绪后切换为正式验证集。两者都覆盖每个任务的三个节点，未就绪时跳过该轮。整局成功率需要另跑仿真。评测配置和训练配置在 `configs/robotwin2-experiment.json`，如需复现原始 Stage 1 目标，可将 `stage1_ce_weight` 设为 0 并指定新的工作目录。
 
 在工作目录的 `labels.log` 查看标注进度。`online-ready.json` 表示已备齐首批样本，`ready.json` 表示所有标注完成。训练开始后查看进度，最后一行的 `step` 为当前步数。
 
 ```bash
-RUN=$(cat artifacts/robotwin2-formal/latest-training-path.txt)
+RUN=$(cat artifacts/robotwin2-qwen-formal/latest-training-path.txt)
 tail -f "$RUN/updates.jsonl"
 ```
 
 如训练中断，保留原工作目录和配置，用含 `training.pt` 的中间检查点恢复。下面的命令适用于至少完成一次定期保存的运行。
 
 ```bash
-RUN=$(cat artifacts/robotwin2-formal/latest-training-path.txt)
+RUN=$(cat artifacts/robotwin2-qwen-formal/latest-training-path.txt)
 LAST=$(find "$RUN" -maxdepth 1 -type d -name 'checkpoint-*' | sort | tail -1)
 test -f "$LAST/training.pt" && bash scripts/run_robotwin2_stage1.sh --gpus 2 6 --resume "$LAST"
 ```
@@ -83,13 +84,13 @@ test -f "$LAST/training.pt" && bash scripts/run_robotwin2_stage1.sh --gpus 2 6 -
 ## 3. 评测与对照
 
 ```bash
-RUN=$(cat artifacts/robotwin2-formal/latest-training-path.txt)
+RUN=$(cat artifacts/robotwin2-qwen-formal/latest-training-path.txt)
 bash scripts/run_robotwin2_eval.sh --gpus 2 6 --checkpoint "$RUN/checkpoint" --smoke --scene clean
 bash scripts/run_robotwin2_eval.sh --gpus 2 6 --checkpoint "$RUN/checkpoint" --work-dir artifacts/robotwin2-after
 bash scripts/run_robotwin2_eval.sh --gpus 2 6 --mode policy --work-dir artifacts/robotwin2-policy
 ```
 
-首条评测跑一局敲方块。完整评测用相同的任务、场景、指令生成规则和种子比较 Jev 与独立 π0.5。省略 `--checkpoint` 可评测迁移前的 Jev，另选工作目录。默认按专家可完成的场景筛选种子，用 unseen 指令，在 Clean 和 Randomized 各测 50 个任务，每任务每场景 10 局，合计 1,000 局。可用 `--trials-per-task 100` 扩展到 10,000 局，或用 `--task adjust_bottle --scene randomized` 指定子集。每组实验固定一个 `--work-dir`，中断后原命令跳过已落盘的局。
+首条评测跑一局敲方块。完整评测用相同的任务、场景、指令生成规则和种子比较 Jev 与独立 π0.5。Jev 评测省略 `--checkpoint` 时读取最近一次 RoboTwin 正式运行的最终权重。自定义工作目录请显式指定权重。默认按专家可完成的场景筛选种子，用 unseen 指令，在 Clean 和 Randomized 各测 50 个任务，每任务每场景 10 局，合计 1,000 局。可用 `--trials-per-task 100` 扩展到 10,000 局，或用 `--task adjust_bottle --scene randomized` 指定子集。每组实验固定一个 `--work-dir`，中断后原命令跳过已落盘的局。
 
 首卡执行仿真和 π0.5，第二张卡运行 Jev。独立 π0.5 对照只用首卡。策略读取头部与双腕 RGB、14 维关节状态和指令，返回 50 步绝对关节目标。Jev 读取指令、关节状态与三个视角的分区颜色摘要。Harness 将技能映射为执行 50 步、10 步后重新规划、3 步后再次核验。完成或恢复置信度高时可缩短动作段。此适配使用双臂策略重新观测与规划，未接入 LIBERO 专用的 SAM3 和 VGGT 工具。仅以仿真的 `eval_success` 判成功，沿用各任务步数上限。
 

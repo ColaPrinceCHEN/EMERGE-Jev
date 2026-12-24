@@ -181,3 +181,42 @@ def test_timeout_prevents_late_action(monkeypatch, tmp_path):
                                             {**P, "episode_timeout_s": 900}, None, None, tmp_path))
     assert not result["success"] and result["termination_reason"] == "episode_timeout"
     assert result["steps"] == 0
+
+
+def test_independent_jev_base(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import run_robotwin2 as runner
+
+    monkeypatch.delenv("EMERGE_JEV_MODEL_PATH", raising=False)
+    monkeypatch.setenv("EMERGE_MODEL_ROOT", str(tmp_path))
+    base = tmp_path / "Qwen3-1.7B"
+    base.mkdir()
+    assert runner.LOCK["jev_base"]["repo"] == "Qwen/Qwen3-1.7B"
+    assert runner.LOCK["policy"]["repo"] == "SidneyXie/pi05_robotwin"
+    checked = []
+    monkeypatch.setattr(runner, "verify", lambda path, spec: checked.append(path))
+    net = runner.initial_network()
+    assert net["model_path"] == str(base) and net["checkpoint"] is None
+    assert base / "model-00001-of-00002.safetensors" in checked
+    monkeypatch.setenv("EMERGE_JEV_MODEL_PATH", str(tmp_path))
+    (tmp_path / "jevlocal.json").write_text("{}")
+    with pytest.raises(ValueError, match="original sharded"):
+        runner.initial_network()
+
+
+def test_robotwin_checkpoint_selection(tmp_path, monkeypatch):
+    from emerge_jev.benchmarks import robotwin2 as bench
+
+    monkeypatch.setattr(bench, "TRAIN_DIR", tmp_path)
+    with pytest.raises(FileNotFoundError, match="No final RoboTwin"):
+        bench.latest_checkpoint()
+    (tmp_path / "latest-training-path.txt").write_text(str(tmp_path / "run"))
+    folder = tmp_path / "run/checkpoint"
+    folder.mkdir(parents=True)
+    (folder / "jevlocal.json").write_text("{}")
+    assert bench.latest_checkpoint() == folder
+    episode = "robotwin2:adjust_bottle:demo_clean:00"
+    bench.validate_episodes({"train_episodes": [episode]})
+    for bad in ({}, {"train_episodes": [episode, "libero40:task"]}):
+        with pytest.raises(ValueError, match="RoboTwin Stage 1"):
+            bench.validate_episodes(bad)

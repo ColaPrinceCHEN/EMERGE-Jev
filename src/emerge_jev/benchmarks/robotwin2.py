@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+import os
 from collections import Counter
 from pathlib import Path
 
@@ -17,6 +18,30 @@ JOINTS = ("left_arm_joint_states", "left_ee_joint_states", "right_arm_joint_stat
 NODES = ("completion", "recovery", "skill_selection")
 BINARY = (Candidate("true", "Yes"), Candidate("false", "No"))
 ISSUES = ("none", "target_not_visible", "failed_grasp", "slip_or_drop")
+TRAIN_DIR = ROOT / "artifacts/robotwin2-qwen-formal"
+
+
+def base_path():
+    models = Path(os.environ.get("EMERGE_MODEL_ROOT", ROOT / "checkpoints"))
+    path = Path(os.environ.get("EMERGE_JEV_MODEL_PATH", models / "Qwen3-1.7B")).expanduser().resolve()
+    if any((path / name).exists() for name in ("jevlocal.json", "adapter_config.json", "model.safetensors")):
+        raise ValueError(f"Expected the original sharded Qwen3-1.7B base at {path}, without Jev or adapter weights")
+    return path
+
+
+def latest_checkpoint():
+    latest = TRAIN_DIR / "latest-training-path.txt"
+    if latest.is_file():
+        run = latest.read_text().strip()
+        if run and (Path(run) / "checkpoint/jevlocal.json").is_file():
+            return Path(run) / "checkpoint"
+    raise FileNotFoundError("No final RoboTwin Jev checkpoint. Train Stage 1 or specify --checkpoint.")
+
+
+def validate_episodes(meta):
+    episodes = meta.get("train_episodes")
+    if not episodes or not all(key.startswith("robotwin2:") for key in episodes):
+        raise ValueError("Expected a RoboTwin Stage 1 checkpoint with RoboTwin training episodes")
 
 
 def teacher_labels(completion, skill_selection, issue):
