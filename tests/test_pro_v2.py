@@ -95,6 +95,26 @@ def test_matched_pre_motion_tool_evidence(monkeypatch, tmp_path):
     after["robot"]["robots"]["libero_mujoco"]["gripper_qpos"] = [.020015]
     assert len(transition_events(spec, trace, events, "object_location")) == 2
     assert not transition_events(spec, trace, events, "task_verification")
+    checked = dict(after, recent_history=after["recent_history"] + [
+        dict(action="task_verification", verification_outcome="not_achieved")])
+    second = [dict(e, input=dict(state=checked)) for e in events]
+    pairs = transition_events(spec, trace, events + second, "object_location")
+    assert len({e["decision_id"] for e in pairs}) == 4
+    motion = dict(event="action", episode_id="e", action={"tool": "execute_robot_action"})
+    assert len(transition_events(spec, trace, events + [motion] + second, "object_location")) == 2
     after["robot"]["robots"]["libero_mujoco"]["gripper_qpos"] = [0]
     with pytest.raises(ValueError):
         transition_events(spec, trace, events, "object_location")
+
+
+def test_validation_panel_covers_rare_labels_and_preserves_rows(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    from prepare_libero_perturbed import validation_panel
+    rows = [dict(node=n, label="rare" if i == 50 else "common", uid=f"{n}:{i}",
+                 state={"recent_history": [] if i < 35 else [{"action": "execute_policy"}]})
+            for n in ("completion", "recovery", "skill_selection") for i in range(51)]
+    panel = validation_panel(rows, 7)
+    assert panel == validation_panel(rows, 7)
+    assert {r["uid"] for r in panel} == {r["uid"] for r in rows}
+    assert len({(r["node"], r["label"]) for r in panel[:6]}) == 6
+    assert sum(r["node"] == "skill_selection" for r in panel[:18]) == 6

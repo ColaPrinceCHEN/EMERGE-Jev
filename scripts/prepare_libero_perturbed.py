@@ -25,6 +25,31 @@ def teacher_digest(address, model):
     raise ValueError(f"Run ollama pull {model} on the configured teacher server first.")
 
 
+def validation_panel(rows, seed):
+    """Interleave nodes, preserving all rows and covering scarce labels early."""
+    rng = random.Random(seed)
+    queues = []
+    for node in ("recovery", "skill_selection", "completion"):
+        items = [r for r in rows if r["node"] == node]
+        rng.shuffle(items)
+        first = {}
+        for row in items:
+            first.setdefault(row["label"], row)
+        chosen = list(first.values())
+        if node == "recovery":
+            for row in items:
+                if len(chosen) >= 32:
+                    break
+                if not row["state"]["recent_history"] and row not in chosen:
+                    chosen.append(row)
+        seen = {r["uid"] for r in chosen}
+        queues.append(chosen + [r for r in items if r["uid"] not in seen])
+    panel = [q[i] for i in range(max(map(len, queues))) for q in queues if i < len(q)]
+    if len(panel) != len(rows):
+        raise ValueError("Unexpected validation decision type")
+    return panel
+
+
 def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, benchmark, *, pro_v2=False):
     manifest = work / "collection-plan.json"
     inputs = read_json(manifest)
@@ -100,13 +125,7 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, ben
     dev_rows = distributed_dev_order(splits["dev"])
     if pro_v2:
         random.Random(protocol["seed"]).shuffle(splits["train"])
-        # Evaluate a fixed panel across all suites, including explicit opening gates.
-        opening = [r for r in dev_rows if r["node"] == "recovery" and not r["state"]["recent_history"]]
-        rng = random.Random(protocol["seed"])
-        rng.shuffle(opening)
-        rng.shuffle(dev_rows)
-        chosen = {r["uid"] for r in opening[:32]}
-        dev_rows = opening[:32] + [r for r in dev_rows if r["uid"] not in chosen]
+        dev_rows = validation_panel(dev_rows, protocol["seed"])
     if dev.exists():
         if read_rows(dev) != dev_rows:
             raise ValueError(f"The prepared dev decisions changed in {dev}")

@@ -81,7 +81,7 @@ def transition_events(spec, trace, events, tool):
     initial = pro_state(opening["input"]["state"])
     if opening["initial_state_id"] != spec["initial_state_id"] or opening["episode_id"] != spec["key"]:
         raise ValueError("Transition source differs from training manifest")
-    group = {}
+    groups = defaultdict(dict)
     for e in events:
         if e["episode_id"] != spec["key"]:
             raise ValueError("Foreign episode in tool capture")
@@ -91,17 +91,22 @@ def transition_events(spec, trace, events, tool):
             continue
         state = e["input"]["state"]
         history = state["recent_history"]
-        if len(history) != 1 or history[0].get("action") != tool or history[0].get("failed"):
+        sequence = tuple(item.get("action") for item in history)
+        if (not sequence or sequence[0] != tool or len(set(sequence)) != len(sequence)
+                or not set(sequence) <= {"object_location", "task_verification"}
+                or any(item.get("failed") for item in history)):
             continue
         if not same_reset(pro_state({**state, "recent_history": []}), initial):
             raise ValueError("Tool changed reset state, cannot reuse initial camera evidence")
         node = e["node"]
+        group = groups[sequence]
+        if node in group or any(r["input"]["state"] != state for r in group.values()):
+            raise ValueError("Inconsistent tool transition")
         group[node] = dict(event="decision", node=node, input=e["input"], episode_id=spec["key"],
                            initial_state_id=spec["initial_state_id"], teacher_images=opening["teacher_images"],
-                           decision_id=f"{spec['key']}:after-{tool}:{node}")
-        if len(group) == 2:
-            return [group["recovery"], group["skill_selection"]]
-    return []
+                           decision_id=f"{spec['key']}:after-{'-'.join(sequence)}:{node}")
+    return [group[node] for group in groups.values() if len(group) == 2
+            for node in ("recovery", "skill_selection")]
 
 
 if __name__ == "__main__":

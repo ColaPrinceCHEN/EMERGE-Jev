@@ -12,7 +12,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import build_opener, ProxyHandler
 
 from emerge_jev.benchmarks.context import DEFAULT_EPISODE_TIMEOUT_S
@@ -88,6 +88,15 @@ def server(command, port, gpu, log, *, health="/healthz", extra_env=None):
                         status = json.load(response)
                         if status.get("ready") is True or status.get("status") in ("ready", "ok"):
                             break
+                except HTTPError as error:
+                    # A loading and a permanently failed service both return 503.
+                    with error:
+                        try:
+                            payload = json.load(error)
+                        except (ValueError, OSError):
+                            payload = None
+                    if isinstance(payload, dict) and payload.get("status") == "failed":
+                        raise RuntimeError(f"{log.stem} initialization failed. See {log}") from error
                 except (URLError, TimeoutError, ValueError):
                     pass
                 now = monotonic()
@@ -250,7 +259,8 @@ def evaluate(train_seed, output, checkpoints, driver, agent, harness, gpus, task
         if not check_only:
             policy_gpu, agent_gpu = gpus[0], gpus[-1]
             if local_vision_cuda:
-                stack.enter_context(local_cuda_vision(output, agent_gpu, port=vision_port))
+                vision_context = 32768 if read_json(harness).get("pro_v2") else 12288
+                stack.enter_context(local_cuda_vision(output, agent_gpu, port=vision_port, context_tokens=vision_context))
             # These are separate, loopback-only services owned by this evaluation.
             for name, python, port, gpu, extra in (
                 ("openpi", pi_python, pi_port, policy_gpu, openpi_args),

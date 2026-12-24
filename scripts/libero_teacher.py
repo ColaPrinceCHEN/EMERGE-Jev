@@ -34,7 +34,10 @@ def teacher_files(root=None, weights=None):
         names = weights.read_text().split()
     if len(names) != 2 or any(Path(name).name != name for name in names):
         raise ValueError("The teacher weights file needs two blob filenames, model first and projector second.")
-    paths = (root / RUNTIME_PATH, *(root / BLOB_PATH / name for name in names))
+    binary = root / RUNTIME_PATH
+    if not binary.is_file() and os.environ.get("LIBERO_LLAMA_SERVER"):
+        binary = Path(os.environ["LIBERO_LLAMA_SERVER"]).expanduser().resolve()
+    paths = (binary, *(root / BLOB_PATH / name for name in names))
     for path in paths:
         if not path.is_file() or not path.stat().st_size:
             raise FileNotFoundError(f"Missing LIBERO teacher file: {path}. Run bash scripts/setup_libero90.sh.")

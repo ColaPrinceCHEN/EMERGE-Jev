@@ -326,6 +326,8 @@ class DecisionHarness:
                 feedback["location_outcome"] = self.location
             self.history.append(feedback)
             used.append(action.tool)
+            if self.config.pro_training_tool and action.tool == "execute_robot_action":
+                return self.halt("training_transition_captured", iteration, used)
             self.repeats = self.repeats+1 if action.id == "observe" else 0
         return self.halt("iteration_budget", self.config.max_iterations, used)
 

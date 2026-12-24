@@ -207,12 +207,15 @@ def test_stream_step_limit_resume_preserves_stage1(tiny, tmp_path):
                          network=NetworkConfig(model_path=str(tiny), mode="rationale", rationales=2,
                                                max_new_tokens=2, max_context_tokens=512),
                          mode="stage1", stream_passes=2, stage1_ce_weight=.05, batch_size=1,
-                         stream_step_limit=1, checkpoint_backbone=True, eval_every=1)
+                         stream_step_limit=1, checkpoint_backbone=True, eval_every=1,
+                         keep_stream_checkpoints=1, save_every=1)
     first = fit(cfg)
     assert first["steps"] == 1
     resumed = fit(replace(cfg, out=str(tmp_path / "resumed"), resume=first["checkpoint"], stream_step_limit=2))
     full = fit(replace(cfg, out=str(tmp_path / "full"), stream_step_limit=2))
     assert full["steps"] == resumed["steps"] == 2
+    assert not (tmp_path / "full/checkpoint-000001").exists()
+    assert (tmp_path / "first/checkpoint/training.pt").exists()
     a, b = [JevNetwork(replace(cfg.network, checkpoint=r["checkpoint"])) for r in (resumed, full)]
     for x, y in zip(a.model.parameters(), b.model.parameters()):
         assert torch.equal(x, y)

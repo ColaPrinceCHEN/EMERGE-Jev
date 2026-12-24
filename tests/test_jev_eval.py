@@ -223,3 +223,25 @@ def test_pro_evaluation_flags_are_explicit(monkeypatch, tmp_path):
     args.pro_v2 = args.pro_recheck = False
     cmd = build_command(args, "pro", tmp_path, tmp_path)
     assert "--pro-v2" not in cmd and "--pro-recheck" not in cmd
+
+
+def test_service_initialization_failure_does_not_wait_for_timeout(monkeypatch, tmp_path):
+    import io
+    from urllib.error import HTTPError
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import evaluate_libero_checkpoints as runner
+
+    def failed(*args, **kwargs):
+        raise HTTPError("http://localhost", 503, "Unavailable", {},
+                        io.BytesIO(b'{"status":"failed","service":"sam3"}'))
+
+    stopped = []
+    process = SimpleNamespace(poll=lambda: None, terminate=lambda: stopped.append(True),
+                              wait=lambda timeout: None)
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda *a, **k: process)
+    monkeypatch.setattr(runner, "build_opener", lambda *a: SimpleNamespace(open=failed))
+    monkeypatch.setattr(runner, "sleep", lambda _: pytest.fail("should not retry a failed service"))
+    with pytest.raises(RuntimeError, match="initialization failed"):
+        with runner.server(["dummy"], 0, "0", tmp_path / "sam3.log"):
+            pytest.fail("invalid service accepted")
+    assert stopped == [True]

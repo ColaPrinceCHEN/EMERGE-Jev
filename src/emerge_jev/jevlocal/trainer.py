@@ -271,7 +271,10 @@ def _fit(config, *, rank, world_size, device, resume_on_single_gpu=False):
                         **rng_state, **worker_state},
                        path / "training.pt")
             path.rename(target)
-        if name.startswith("checkpoint-") and config.keep_stream_checkpoints is not None:
+        # A capped segment's final save replaces its own rolling recovery copy.
+        # The list only contains paths created by this invocation.
+        if config.keep_stream_checkpoints is not None and (name.startswith("checkpoint-")
+                                                           or config.stream_step_limit is not None):
             intermediates.append(target)
             if len(intermediates) > config.keep_stream_checkpoints:
                 shutil.rmtree(intermediates.pop(0))

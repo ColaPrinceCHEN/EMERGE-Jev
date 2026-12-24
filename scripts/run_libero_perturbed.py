@@ -19,7 +19,7 @@ from emerge_jev.benchmarks.libero_series import checked_pro_protocol
 from emerge_jev.benchmarks.plus_protocol import checked_plus_protocol
 from emerge_jev.io import jsonl, write_jsonl, file_hash, publish, read_json, write_json
 from emerge_jev.jevlocal.stream import DecisionStream
-from evaluate_libero_checkpoints import gpu_selection, server
+from evaluate_libero_checkpoints import LOCAL_VISION_MODEL, gpu_selection, local_cuda_vision, local_vision_assets, server
 from pro_audit import transition_events
 from prepare_libero_perturbed import prepare, teacher_digest
 from run_libero90_stage1 import CPU_ENV, ROOT, child, require_file
@@ -92,11 +92,17 @@ def driver_config(args, directory):
 
 def collect_tools(args, protocol, meta, directory):
     specs = {s["key"]: s for s in read_json(directory / "collection-plan.json")["splits"]["train"]}
+    selected = []
+    for dimension in protocol["dimensions"]:
+        spec = next(s for s in specs.values() if s["key"].startswith(dimension + ":")
+                    and ":trial-11:" in s["key"] and s["suite"].startswith("libero_goal_"))
+        selected.append(f"{spec['suite']}:{spec['task_id']}")
     for tool in ("object_location", "task_verification"):
         folder = directory / f"capture-{tool}"
         folder.mkdir(exist_ok=True)
         capture = copy.copy(args)
         capture.training_tool, capture.smoke, capture.pro_recheck = tool, True, True
+        capture.capture_tasks = selected
         evaluate(capture, protocol, meta, folder)
         results = {r["episode_key"]: r for r in jsonl(folder / "validation/results.jsonl")}
         if len(results) != 2:
@@ -241,13 +247,17 @@ def evaluate(args, protocol, meta, directory):
         identity.update(dev_smoke=args.dev_smoke, pro_recheck=args.pro_recheck, pro_v2=args.pro_v2)
     if args.training_tool:
         identity["training_tool"] = args.training_tool
+        identity["capture_tasks"] = args.capture_tasks
+    if args.local_vision_cuda:
+        local_vision_assets()
+        identity.update(vision_model=LOCAL_VISION_MODEL, vision_url="local-cuda", vision_context=32768)
     freeze(directory / "evaluation-inputs.json", identity)
     driver, discovery = driver_config(args, directory)
     harness = read_json(ROOT / "configs/harness-libero-guard.json")
     if args.pro_recheck or args.pro_v2:
         harness.update(pro_recheck=args.pro_recheck, pro_v2=args.pro_v2)
     if args.training_tool:
-        harness.update(pro_training_tool=args.training_tool, max_iterations=2)
+        harness.update(pro_training_tool=args.training_tool, max_iterations=3)
     jev_port = args.port_base + 3
     harness.update(endpoint=f"http://127.0.0.1:{jev_port}", chunk_steps=protocol["chunk_steps"])
     harness_path = freeze(directory / "harness.json", harness)
@@ -276,7 +286,9 @@ def evaluate(args, protocol, meta, directory):
         for dimension in protocol["dimensions"]:
             command.extend(["--dimension", dimension])
         if args.smoke:
-            command.extend(["--only-task", "libero_goal_swap:0", "--only-task", "libero_goal_task:0"])
+            tasks = args.capture_tasks if args.training_tool else ("libero_goal_swap:0", "libero_goal_task:0")
+            for task in tasks:
+                command.extend(["--only-task", task])
         else:
             command.extend(["--count", str(protocol["tasks_per_dimension"])])
     if args.record_video:
@@ -289,7 +301,13 @@ def evaluate(args, protocol, meta, directory):
         return
 
     with ExitStack() as stack, TemporaryDirectory(dir=directory) as tmp:
-        if args.agent_config:
+        policy, decision = available(args.gpus, args.min_free_mib, args.policy_min_free_mib)
+        if args.local_vision_cuda:
+            port = args.port_base + 4
+            stack.enter_context(local_cuda_vision(directory, decision, port=port, context_tokens=32768))
+            agent = {"agents": {"defaults": {"provider": "custom", "model": LOCAL_VISION_MODEL, "temperature": 0}},
+                     "providers": {"custom": {"api_base": f"http://127.0.0.1:{port}/v1"}}}
+        elif args.agent_config:
             agent = read_json(args.agent_config)
         else:
             teacher_digest(args.teacher_url, args.teacher_model)
@@ -298,7 +316,6 @@ def evaluate(args, protocol, meta, directory):
         agent["model_services"] = discovery
         agent_path = Path(tmp) / "agent.json"
         write_json(agent_path, agent)
-        policy, decision = available(args.gpus, args.min_free_mib, args.policy_min_free_mib)
         openpi_service(stack, args, policy, directory)
         default_python = Path(args.sim_python).parents[2] / "perception_server/bin/python"
         python = require_file(Path(os.environ.get("EMERGE_PERCEPTION_PYTHON", default_python)))
@@ -358,7 +375,7 @@ def main(benchmark):
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--label-workers", type=int, default=2)
     parser.add_argument("--port-base", type=int, default=18260)
-    parser.add_argument("--min-free-mib", type=int, default=40960)
+    parser.add_argument("--min-free-mib", type=int, help="Default 40960 MiB, or 60000 with local CUDA vision")
     parser.add_argument("--policy-min-free-mib", type=int, default=16384)
     parser.add_argument("--record-video", action="store_true")
     parser.add_argument("--smoke", action="store_true", help="Evaluation: run one held-out state for each perturbation")
@@ -366,10 +383,12 @@ def main(benchmark):
         parser.add_argument("--full-robustness", action="store_true",
                             help="Evaluate the unadapted checkpoint on all official Plus variants")
         parser.add_argument("--canonical-libero-source", type=Path, default=ROOT / "third_party/LIBERO")
-    parser.set_defaults(collect_tools=False, training_tool=None, pro_v2=False, pro_recheck=False, dev_smoke=False, pilot_steps=None)
+    parser.set_defaults(local_vision_cuda=False, collect_tools=False, training_tool=None, pro_v2=False, pro_recheck=False, dev_smoke=False, pilot_steps=None)
     if benchmark == "libero-pro":
         parser.add_argument("--pilot-subset", action="store_true")
         parser.add_argument("--reuse-traces", type=Path)
+        parser.add_argument("--local-vision-cuda", action="store_true",
+                            help="Use the local 32k vision server for validation and tool capture")
         parser.add_argument("--collect-tools", action="store_true")
         parser.add_argument("--pro-v2", action="store_true")
         parser.add_argument("--pro-recheck", action="store_true")
@@ -377,12 +396,16 @@ def main(benchmark):
         parser.add_argument("--pilot-steps", type=int)
         parser.add_argument("--closed-loop-every", type=int, default=3000)
     args = parser.parse_args()
+    if args.min_free_mib is None:
+        args.min_free_mib = 60000 if args.local_vision_cuda else 40960
+    if args.local_vision_cuda and (args.agent_config or args.port_base > 65531):
+        parser.error("--local-vision-cuda needs five ports and no --agent-config")
     if (args.collect_tools or getattr(args, "reuse_traces", None)) and (not args.pro_v2 or args.mode != "stage1"):
         parser.error("--reuse-traces and --collect-tools require PRO V2 Stage 1")
     if args.dev_smoke:
         args.smoke = True
-    if getattr(args, "pilot_subset", False) and (not args.pilot_steps or args.collect_tools):
-        parser.error("--pilot-subset needs --pilot-steps and uses policy trajectories only")
+    if getattr(args, "pilot_subset", False) and not args.pilot_steps:
+        parser.error("--pilot-subset needs --pilot-steps")
     if args.pilot_steps is not None and (not args.pro_v2 or args.mode != "stage1" or not 100 <= args.pilot_steps <= 500):
         parser.error("--pilot-steps requires PRO V2 Stage 1 and 100–500 steps")
     if args.pro_v2 and args.closed_loop_every < 1:
