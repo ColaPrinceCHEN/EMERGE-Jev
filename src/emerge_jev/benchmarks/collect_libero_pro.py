@@ -5,7 +5,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .collect_libero_stream import CAMERAS, initial_id, policy_events
 from .libero_series import checked_pro_protocol, load_runner
 from ..io import jsonl, publish, file_hash, read_json, write_json, write_jsonl
 
@@ -14,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def plan(work, driver, protocol):
+    from .collect_libero_stream import initial_id
+
     _, runner = load_runner("libero-pro", ROOT / "third_party/EMERGE-Policy")
     source = (ROOT / driver["libero"]["libero_source_path"]).resolve()
     data = (ROOT / driver["libero"]["libero_data_path"]).resolve()
@@ -53,6 +54,7 @@ def write_plan(work, splits, protocol, driver_path):
 
 
 def collect(work, split, spec, driver, protocol, budgets, *, reset_only=False):
+    from .collect_libero_stream import CAMERAS, policy_events
     from robot.mujoco_simulation.mujuco_env_eval import MujocoEvalEnvManager
     from robot.vla.mujoco_policy_executor import VLAExecutor
 
@@ -119,7 +121,10 @@ def main():
     parser.add_argument("--driver-config", required=True, type=Path)
     parser.add_argument("--protocol", required=True, type=Path)
     parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--check-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-only", action="store_true")
+    mode.add_argument("--plan-only", action="store_true", help="Freeze the split and import matching raw traces")
+    parser.add_argument("--train-first", action="store_true")
     parser.add_argument("--pilot-subset", action="store_true")
     parser.add_argument("--reuse-traces", type=Path)
     args = parser.parse_args()
@@ -148,8 +153,11 @@ def main():
         return
     if args.reuse_traces:
         reuse_traces(args.reuse_traces, work, splits, protocol)
+    if args.plan_only:
+        return
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        for split in ("dev", "train"):
+        for split in (("train", "dev") if args.train_first else ("dev", "train")):
+            print(f"Collecting {split} ({len(splits[split])} episodes, skipping completed files)", flush=True)
             for _ in pool.map(lambda spec: collect(work, split, spec, driver, protocol, budgets), splits[split]):
                 pass
 

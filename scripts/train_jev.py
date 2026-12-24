@@ -70,7 +70,8 @@ def main():
         return path if path.is_absolute() else root/path
 
     errors = []
-    for field in ("train", "dev"):
+    validation_input = "stream_manifest" if config.get("stream_manifest") else "dev"
+    for field in ("train", validation_input):
         path = local(config[field])
         if not path.is_file() or path.stat().st_size == 0:
             errors.append(f"Missing or empty {field} decisions: {path}")

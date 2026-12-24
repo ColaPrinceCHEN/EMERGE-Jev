@@ -50,6 +50,20 @@ def validation_panel(rows, seed):
     return panel
 
 
+def stage1_template(work, network, protocol, recipe, pro_v2, dev_size):
+    template = read_json(ROOT / "configs/train-stage1-a100.json")
+    template["network"] = network
+    template.update(train=str(work / "train.sqlite"), dev=str(work / "dev.jsonl"), out=str(work / "training"),
+                    seed=protocol["seed"], stream_passes=protocol["training_passes"],
+                    checkpoint_backbone=True, keep_stream_checkpoints=1, save_every=500,
+                    eval_every=500, eval_limit=min(120, dev_size))
+    if pro_v2:
+        template.update(batch_size=2 if recipe.get("pilot_subset") else 4, learning_rate=2e-6, stage1_ce_weight=0.05, eval_every=100, save_every=500, stream_step_limit=None)
+    if recipe.get("recipe") == "pro-v3":
+        template["stage1_ce_weight"] = 0.0
+    return template
+
+
 def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, benchmark, *, pro_v2=False):
     manifest = work / "collection-plan.json"
     inputs = read_json(manifest)
@@ -142,16 +156,7 @@ def prepare(work, checkpoint, teacher_url, teacher_model, workers, protocol, ben
     if stream.status() != (len(splits["train"]), 1):
         raise ValueError("The sealed training stream has an unexpected size")
 
-    template = read_json(ROOT / "configs/train-stage1-a100.json")
-    template["network"] = network
-    template.update(train=str(database), dev=str(dev), out=str(work / "training"),
-                    seed=protocol["seed"], stream_passes=protocol["training_passes"],
-                    checkpoint_backbone=True, keep_stream_checkpoints=1, save_every=500,
-                    eval_every=500, eval_limit=min(120, len(splits["dev"])))
-    if pro_v2:
-        template.update(batch_size=2 if recipe.get("pilot_subset") else 4, learning_rate=2e-6, stage1_ce_weight=0.05, eval_every=100, save_every=500, stream_step_limit=None)
-    if recipe.get("recipe") == "pro-v3":
-        template["stage1_ce_weight"] = 0.0
+    template = stage1_template(work, network, protocol, recipe, pro_v2, len(splits["dev"]))
     config = work / f"stage1-{benchmark}-seed-{protocol['seed']}.json"
     write_json(config, template, overwrite=True)
     write_json(work / "ready.json", {**provenance, "config": str(config), "config_sha256": file_hash(config),

@@ -20,7 +20,7 @@ from .metrics import decision_metrics, metrics
 from .network import JevNetwork, NetworkConfig
 from .objectives import proper_score, rlcd_loss
 from .schema import Decision, target_values
-from .stream import DecisionStream
+from .stream import DecisionStream, PlannedSplits
 
 
 @dataclass
@@ -45,6 +45,7 @@ class TrainingConfig:
     resume: str | None = None
     stream_passes: int | None = None
     stream_step_limit: int | None = None
+    stream_manifest: str | None = None
     stream_wait_seconds: int = 300
     keep_stream_checkpoints: int | None = None
     weighted_sampling: bool = False
@@ -59,6 +60,8 @@ class TrainingConfig:
             raise ValueError("full-parameter training requires float32 master parameters")
         if min(self.steps, self.batch_size, self.eval_every, self.save_every, self.eval_limit) < 1:
             raise ValueError("training budgets must be positive")
+        if self.stream_manifest and self.stream_passes is None:
+            raise ValueError("a split manifest requires streaming training")
         if self.stream_step_limit is not None and (self.stream_passes is None or self.stream_step_limit < 1):
             raise ValueError("step limit requires a stream and a positive absolute step")
         if self.stream_wait_seconds < 1 or (self.stream_passes is not None and self.stream_passes < 1):
@@ -161,7 +164,8 @@ def _initial_state_key(row):
 
 
 def _fit(config, *, rank, world_size, device, resume_on_single_gpu=False):
-    dev = read_rows(config.dev)
+    plan = PlannedSplits(config.stream_manifest) if config.stream_manifest else None
+    dev = [] if plan else read_rows(config.dev)
     dev_ids = {r["uid"] for r in dev}
     dev_episodes = {r["episode_id"] for r in dev}
     dev_states = {_initial_state_key(r) for r in dev} - {None}
@@ -174,7 +178,11 @@ def _fit(config, *, rank, world_size, device, resume_on_single_gpu=False):
     else:
         train_identity = stream.identity
         trained_episodes = set()
-    hashes = {"train": train_identity, "dev": file_hash(config.dev)}
+    hashes = {"train": train_identity}
+    if plan:
+        hashes["split_manifest"] = plan.identity
+    else:
+        hashes["dev"] = file_hash(config.dev)
     weights = None
     if config.weighted_sampling:
         weights = [float(row["sample_weight"]) for row in train]
@@ -196,6 +204,7 @@ def _fit(config, *, rank, world_size, device, resume_on_single_gpu=False):
         current, previous = asdict(config), dict(saved["config"])
         previous.setdefault("checkpoint_backbone", False)
         previous.setdefault("stream_passes", None)
+        previous.setdefault("stream_manifest", None)
         previous.setdefault("stream_wait_seconds", 300)
         previous.setdefault("keep_stream_checkpoints", None)
         previous.setdefault("weighted_sampling", False)
@@ -279,6 +288,7 @@ def _fit(config, *, rank, world_size, device, resume_on_single_gpu=False):
             if len(intermediates) > config.keep_stream_checkpoints:
                 shutil.rmtree(intermediates.pop(0))
 
+    final_stream_step = None
     with ((out/"updates.jsonl").open("x", encoding="utf-8") if rank == 0 else nullcontext()) as log:
         last_step = start
         steps = count(start + 1) if stream else range(start + 1, config.steps + 1)
@@ -290,6 +300,8 @@ def _fit(config, *, rank, world_size, device, resume_on_single_gpu=False):
                                      config.seed, config.stream_wait_seconds)
                 if batch is None:
                     break
+                if plan:
+                    plan.check("train", batch)
                 if any(r["uid"] in dev_ids or r["episode_id"] in dev_episodes
                        or _initial_state_key(r) in dev_states for r in batch):
                     raise ValueError("streaming training data overlaps frozen validation data")
@@ -341,9 +353,16 @@ def _fit(config, *, rank, world_size, device, resume_on_single_gpu=False):
             optimizer.step()
             if rank == 0:
                 record = {"step": step, "surrogate_loss": loss_total, "proper_score": score_total, "grad_norm": float(grad)}
-                if step % config.eval_every == 0 or step == config.stream_step_limit:
-                    record["dev"] = evaluate_network(net, dev[:config.eval_limit])
-                    record["validation_loss"] = record["dev"]["nll"]
+                if plan and final_stream_step is None:
+                    length, sealed = stream.status()
+                    if sealed:
+                        final_stream_step = math.ceil(length / config.batch_size) * config.stream_passes
+                if step % config.eval_every == 0 or step in (config.stream_step_limit, final_stream_step):
+                    if plan:
+                        record["validation_status"], dev = plan.validation(config.dev, config.eval_limit)
+                    if dev:
+                        record["dev"] = evaluate_network(net, dev[:config.eval_limit])
+                        record["validation_loss"] = record["dev"]["nll"]
                 log.write(json.dumps(record, allow_nan=False)+"\n")
                 log.flush()
             if step % config.save_every == 0 and step != config.stream_step_limit:

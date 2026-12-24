@@ -10,6 +10,7 @@ import sqlite3
 import time
 from uuid import uuid4
 
+from ..io import file_hash, read_json
 from .data import read_rows
 
 
@@ -97,6 +98,51 @@ def main():
     if args.append or args.seal:
         rows = [row for path in args.append for row in read_rows(path)]
         DecisionStream(args.database).publish(rows, seal=args.seal)
+
+
+class PlannedSplits:
+    """Guard an online stream before held-out observations or labels exist."""
+
+    def __init__(self, manifest):
+        self.identity = file_hash(manifest)
+        splits = read_json(manifest)["splits"]
+        self.episodes = {}
+        states = set()
+        ids = set()
+        for split in ("train", "dev", "test"):
+            specs = splits[split]
+            entries = {s["key"]: (s["suite"], s["task_id"], s["initial_state_id"]) for s in specs}
+            if (not entries or len(entries) != len(specs) or ids.intersection(entries)
+                    or states.intersection(entries.values())):
+                raise ValueError(f"Invalid or overlapping {split} split in {manifest}")
+            self.episodes[split] = entries
+            ids.update(entries)
+            states.update(entries.values())
+
+    def check(self, split, rows):
+        allowed = self.episodes[split]
+        for row in rows:
+            state = row["state"]
+            key = row["episode_id"]
+            if (allowed.get(key) != (state["suite"], state["task_id"], row["initial_state_id"])
+                    or not row["uid"].startswith(key + ":")):
+                raise ValueError(f"Decision outside planned {split} split: {row['uid']}")
+
+    def validation(self, path, limit):
+        path = Path(path)
+        for phase, candidate in (("full", path), ("preview", path.with_name("dev-preview.jsonl"))):
+            marker = candidate.with_suffix(".ready.json")
+            if not marker.exists():
+                continue
+            info = read_json(marker)
+            if info["manifest"] != self.identity or info["sha256"] != file_hash(candidate):
+                raise ValueError(f"Validation data changed in {candidate}")
+            rows = read_rows(candidate)
+            self.check("dev", rows)
+            if phase == "full" and {r["episode_id"] for r in rows} != self.episodes["dev"].keys():
+                raise ValueError("Incomplete validation data")
+            return phase, rows[:limit]
+        return "pending", []
 
 
 if __name__ == "__main__":
