@@ -27,7 +27,7 @@ bash scripts/run_robotwin2_stage1.sh --gpus 2 6 --check-only
 bash scripts/run_robotwin2_stage1.sh --gpus 2 6
 ```
 
-首条命令检查文件并抽查每个任务的观测。第二条先在首卡运行本地 Qwen3-VL-8B 教师，按完整演示缓存标注，随后使用双卡训练 Jev。默认要求两张卡各有 40 GiB 可用显存。标注中断后重跑原命令即可。加 `--prepare-only` 可单独生成数据，加 `--teacher-device cpu` 可用 CPU 标注。加 `--smoke` 在独立目录用 2 条训练和 1 条验证演示试跑 6 步。
+首条命令检查文件并抽查每个任务的观测。第二条在首卡运行本地 Qwen3-VL-8B 教师。默认先标注 4 条训练演示。通过检查的 48 条训练决策发布后，双卡训练即可启动。后台继续标注剩余 2246 条训练演示，期间穿插标注 250 条开发演示。两组演示按预先固定的编号隔离。启动时两张卡分别需有 40 GiB 可用显存，首卡按加载教师后的余量计算。训练等待新样本时不会反复读取已发布的开头部分。标注中断后重跑原命令即可。加 `--prepare-only` 可单独生成数据，加 `--teacher-device cpu` 可用 CPU 标注。加 `--smoke` 在独立目录用 2 条训练和 1 条验证演示试跑 6 步。
 
 | 项目 | 默认设置 |
 | --- | --- |
@@ -40,9 +40,9 @@ bash scripts/run_robotwin2_stage1.sh --gpus 2 6
 
 演示没有逐帧的仿真成功标记。教师看三路图像，判断完成状态和技能，并报告可见问题。对未完成的任务，当教师报告目标不可见、抓取失败或物体滑落时，标为需要恢复并选择重新规划。教师判断完成时选择核验。图像描述和问题类别只供审查，不进入 Jev 的输入。Clean 演示主要是成功轨迹，真实失败恢复的监督可能较少。
 
-在 `artifacts/robotwin2-formal/ready.json` 查看标签分布。验证每次抽取 150 条决策，覆盖每个任务的三个节点。整局成功率需要另跑仿真。评测配置和训练配置在 `configs/robotwin2-experiment.json`，如需复现原始 Stage 1 目标，可将 `stage1_ce_weight` 设为 0 并指定新的工作目录。
+在 `artifacts/robotwin2-formal/ready.json` 查看标签分布。每 500 步离线验证至多 150 条决策。每个任务首条开发演示都就绪后可用预览集，全部开发演示就绪后切换为正式验证集。两者都覆盖每个任务的三个节点，未就绪时跳过该轮。整局成功率需要另跑仿真。评测配置和训练配置在 `configs/robotwin2-experiment.json`，如需复现原始 Stage 1 目标，可将 `stage1_ce_weight` 设为 0 并指定新的工作目录。
 
-训练开始后查看进度，最后一行的 `step` 为当前步数。
+在工作目录的 `labels.log` 查看标注进度。`online-ready.json` 表示已备齐首批样本，`ready.json` 表示所有标注完成。训练开始后查看进度，最后一行的 `step` 为当前步数。
 
 ```bash
 RUN=$(cat artifacts/robotwin2-formal/latest-training-path.txt)

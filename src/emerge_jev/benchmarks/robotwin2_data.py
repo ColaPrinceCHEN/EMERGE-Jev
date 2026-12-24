@@ -15,7 +15,7 @@ import h5py
 import numpy as np
 
 from .label_libero_trace import request_json
-from .robotwin2 import CAMERAS, ISSUES, JOINTS, LOCK, ROOT, observation, questions, split_ids, teacher_labels, verify
+from .robotwin2 import CAMERAS, ISSUES, JOINTS, LOCK, ROOT, label_jobs, observation, questions, teacher_labels, verify
 from ..io import read_json, write_jsonl
 from ..jevlocal.schema import target_values
 
@@ -128,10 +128,11 @@ def read_data(work, url, workers, check):
             episode((task, "train", 0))
         return
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for split, ids in split_ids(p, plan["smoke"]).items():
-            jobs = [(task, split, i) for i in ids for task in tasks]
-            for n, _ in enumerate(pool.map(episode, jobs), 1):
-                print(f"{split} labels {n}/{len(jobs)}", flush=True)
+        jobs = list(label_jobs(plan))
+        progress = {"train": 0, "dev": 0}
+        for (_, split, _), _result in zip(jobs, pool.map(episode, jobs)):
+            progress[split] += 1
+            print(f"{split} labels {progress[split]}/{plan['counts']['episodes'][split]}", flush=True)
 
 
 if __name__ == "__main__":

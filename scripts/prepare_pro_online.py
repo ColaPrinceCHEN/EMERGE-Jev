@@ -6,7 +6,6 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 import random
-from time import sleep
 
 from transformers import AutoConfig, AutoTokenizer
 
@@ -62,7 +61,7 @@ def prepare(work, checkpoint, url, model, workers):
     protocol = read_json(work / "protocol.json")
     recipe = read_json(work / "recipe.json")
     if (read_json(manifest)["protocol"] != protocol or recipe["recipe"] != "pro-v3"
-            or recipe["pilot_subset"] or not recipe["collect_tools"]):
+            or recipe["pilot_subset"]):
         raise ValueError("Online labeling requires the full PRO V3 plan")
     order = training_order(work, plan)
     teacher = teacher_digest(url, model)
@@ -164,16 +163,15 @@ def prepare(work, checkpoint, url, model, workers):
         if not ready:
             write_json(work / "audit.json", {"train": {"retained": audit(train)}}, overwrite=True)
             raise ValueError("No healthy opening labels for online training")
-        # Capture runs between trainer segments, when perception can use the second GPU.
-        while not (work / "tools-complete.json").is_file():
-            sleep(2)
-        tools = read_json(work / "tools-complete.json")
-        if tools["manifest"] != plan.identity:
+        # Reuse genuine cached transitions only. Never wait for an evaluator.
+        marker = work / "tools-complete.json"
+        tools = read_json(marker) if marker.is_file() else None
+        if tools and tools["manifest"] != plan.identity:
             raise ValueError("Tool capture used a different manifest")
         extra = [("train", key, suffix) for key in order["train"]
                  for suffix in (".object_location", ".task_verification")
                  if (work / "traces-train" / (key + suffix + ".jsonl")).is_file()]
-        if len(extra) != tools["files"]:
+        if tools and len(extra) != tools["files"]:
             raise ValueError("Missing tool traces")
         for _, rows in pool.map(annotate, extra):
             append(rows)

@@ -51,16 +51,19 @@ def test_plan_rejects_foreign_rows_before_validation_exists(tmp_path):
         PlannedSplits(manifest)
 
 
-def test_publisher_starts_early_then_seals_and_restarts_without_duplicates(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cached_tools", [False, True])
+def test_publisher_starts_early_then_seals_and_restarts_without_duplicates(tmp_path, monkeypatch, cached_tools):
     import prepare_pro_online as producer
     make_plan(tmp_path)
     for name in ("train", "dev"):
         (tmp_path / f"traces-{name}").mkdir()
     (tmp_path / "traces-dev/dev0.jsonl").touch()
-    (tmp_path / "traces-train/train0.object_location.jsonl").touch()
+    if cached_tools:
+        (tmp_path / "traces-train/train0.object_location.jsonl").touch()
     manifest = tmp_path / "collection-plan.json"
     plan = PlannedSplits(manifest)
-    write_json(tmp_path / "tools-complete.json", dict(manifest=plan.identity, files=1))
+    if cached_tools:
+        write_json(tmp_path / "tools-complete.json", dict(manifest=plan.identity, files=1))
     write_json(tmp_path / "jevlocal.json", dict(network={"mode": "rationale"}))
     monkeypatch.setattr(producer, "teacher_digest", lambda *_: "locked")
     monkeypatch.setattr(producer, "encode_decision", lambda *_: None)
@@ -104,36 +107,73 @@ def test_publisher_starts_early_then_seals_and_restarts_without_duplicates(tmp_p
         finally:
             unblock.set()
         future.result(timeout=10)
-    assert stream.status() == (20, 1)
+    assert stream.status() == (20 if cached_tools else 18, 1)
     assert plan.validation(tmp_path / "dev.jsonl", 120)[0] == "full"
     producer.prepare(*opts)
-    assert stream.status() == (20, 1) and stream.batch(1, 4, 3, 7, 1) == first
+    assert stream.status() == (20 if cached_tools else 18, 1) and stream.batch(1, 4, 3, 7, 1) == first
     assert stream.batch(16, 4, 3, 7, 1) is None
     (tmp_path / "dev.jsonl").write_text("changed")
     with pytest.raises(ValueError, match="changed"):
         plan.validation(tmp_path / "dev.jsonl", 120)
 
 
-def test_online_segment_uses_actual_final_length(tmp_path, monkeypatch):
+def test_skill_loss_has_gradient_on_saturated_errors(tmp_path, monkeypatch):
+    import torch
     import run_libero_perturbed as launcher
-    args = SimpleNamespace(resume=None, closed_loop_every=6000)
+    from emerge_jev.jevlocal.trainer import TrainingConfig
+    from emerge_jev.jevlocal.objectives import rlcd_loss
+
+    config = tmp_path / "legacy.json"
+    write_json(config, dict(train="train", dev="dev", out="out", mode="stage1", stream_passes=3,
+                            stage1_ce_weight=0., eval_every=100, network={"mode": "rationale"}))
+    args = SimpleNamespace(pro_v3=True, resume=None)
+    fixed = launcher.pro_training_config(args, config, tmp_path)
+    cfg = TrainingConfig(**read_json(fixed))
+    assert cfg.eval_every == 500 and cfg.stream_step_limit is None
+    assert cfg.ce_weight("recovery") == cfg.ce_weight("completion") == 0.
+    assert cfg.ce_weight("skill_selection") == .05
+    assert read_json(config)["eval_every"] == 100
+    logits = torch.tensor([[0., 90., 0., 0.]], requires_grad=True)
+    target = torch.tensor([0., 0., 0., 1.])
+    log_probs = logits.log_softmax(-1)
+    base = rlcd_loss(log_probs.exp(), torch.zeros(1), target, sf_coef=0)
+    assert torch.autograd.grad(base, logits, retain_graph=True)[0].abs().max() < 1e-30
+    loss = base - cfg.ce_weight("skill_selection") * (target * log_probs).sum()
+    grad = torch.autograd.grad(loss, logits)[0]
+    assert grad[0, 1] > .04 and grad[0, 3] < -.04
+    args.resume = tmp_path
+    monkeypatch.setattr(launcher, "checkpoint_meta", lambda p: {"gradient_estimator": {}})
+    with pytest.raises(ValueError, match="lacks the skill loss"):
+        launcher.pro_training_config(args, config, tmp_path)
+
+
+def test_no_automatic_simulation_during_online_training(tmp_path, monkeypatch):
+    from emerge_jev.io import file_hash
+    import run_libero_perturbed as launcher
+    make_plan(tmp_path)
+    for filename in ("jevlocal.json", "online-order.json", "dev.jsonl"):
+        write_json(tmp_path / filename, {})
+    identity = file_hash(tmp_path / "collection-plan.json")
+    write_json(tmp_path / "collection-complete.json", {"plan_sha256": identity})
+    cfg = tmp_path / "legacy.json"
+    write_json(cfg, dict(eval_every=100, stream_step_limit=100))
+    database = tmp_path / "train.sqlite"
+    DecisionStream.create(database)
+    stream = DecisionStream(database)
+    stream.publish(decisions("train0"), seal=True)
+    write_json(tmp_path / "ready.json", dict(online=True, recipe="pro-v3", initial_checkpoint=str(tmp_path),
+               checkpoint_sha256=file_hash(tmp_path / "jevlocal.json"), collection_sha256=identity,
+               order_sha256=file_hash(tmp_path / "online-order.json"), stream_id=stream.identity,
+               config=str(cfg), config_sha256=file_hash(cfg), initial_training_decisions=3))
+    write_json(tmp_path / "dataset-complete.json", dict(stream_id=stream.identity,
+               dev_sha256=file_hash(tmp_path / "dev.jsonl"), coverage={"train": {"decisions": 3}}))
     calls = []
-    stream = SimpleNamespace(status=lambda: (12, 0))
-    steps = iter((100, 303))
-
-    def mock_segment(args, config, directory, monitor):
-        calls.append(read_json(config)["stream_step_limit"])
-        step = next(steps)
-        if step > 100:
-            stream.status = lambda: (402, 1)
-        return directory / str(step)
-
-    monkeypatch.setattr(launcher, "checkpoint_meta", lambda path: {"step": int(path.parent.name)})
-    monkeypatch.setattr(launcher, "run_segment", mock_segment)
-    monkeypatch.setattr(launcher, "validate_segment", lambda a, _: calls.append(f"dev{a.resume.parent.name}"))
-    launcher.train_stream_segments(args, {}, tmp_path, dict(batch_size=4, stream_passes=3),
-                                   stream, lambda: None, lambda: calls.append("tools"))
-    assert calls[:5] == [100, "dev100", "tools", 6100, "dev303"]
+    monkeypatch.setattr(launcher, "evaluate", lambda *a: pytest.fail("unexpected simulation"))
+    monkeypatch.setattr(launcher, "run_segment",
+                        lambda a, c, d, monitor: calls.append(read_json(c)["stream_step_limit"]))
+    args = SimpleNamespace(pro_v3=True, checkpoint=tmp_path, prepare_only=False, resume=None)
+    launcher.train_online(args, {}, {}, tmp_path, [], {})
+    assert calls == [None]
 
 
 def test_online_collection_order_and_plan_only(tmp_path, monkeypatch):

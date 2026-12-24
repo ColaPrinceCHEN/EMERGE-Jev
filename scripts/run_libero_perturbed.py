@@ -2,7 +2,6 @@
 """Shared two-GPU Stage 1 and evaluation launcher for perturbed LIBERO suites."""
 
 import argparse
-import copy
 from math import ceil
 from contextlib import ExitStack
 from datetime import datetime
@@ -20,7 +19,6 @@ from emerge_jev.benchmarks.plus_protocol import checked_plus_protocol
 from emerge_jev.io import jsonl, write_jsonl, file_hash, publish, read_json, write_json
 from emerge_jev.jevlocal.stream import DecisionStream
 from evaluate_libero_checkpoints import LOCAL_VISION_MODEL, gpu_selection, local_cuda_vision, local_vision_assets, server
-from pro_audit import transition_events
 from prepare_libero_perturbed import prepare, teacher_digest
 from run_libero90_stage1 import CPU_ENV, ROOT, check_children, child, require_file
 
@@ -96,56 +94,18 @@ PRO_DEV_TASKS = tuple(f"libero_{suite}_{suffix}:0" for suite in ("goal", "spatia
                       for suffix in ("swap", "task"))
 
 
-def check_progress(summary, folder, v3):
-    expected = len(PRO_DEV_TASKS) if v3 else 2
-    if (summary["episodes"] != expected or summary["infrastructure_errors"]
-            or summary["zero_action_failure_rate"] or not summary["action_rate"]):
-        raise RuntimeError(f"Dev validation incomplete or zero-action failure. Inspect {folder}")
-    if v3 and not summary["success_rate"]:
-        raise RuntimeError(f"No official dev successes in {expected} episodes. Inspect {folder}")
-
-
-def first_tool_specs(specs):
-    first = {}
-    for spec in specs:
-        if ":trial-11:" in spec["key"]:
-            first.setdefault(spec["suite"], spec)
-    return list(first.values())
-
-
-def collect_tools(args, protocol, meta, directory):
-    specs = {s["key"]: s for s in read_json(directory / "collection-plan.json")["splits"]["train"]}
-    chosen = first_tool_specs(specs.values())
+def pro_training_config(args, config, directory):
+    """Keep cached dataset bindings immutable when upgrading a V3 run."""
     if not args.pro_v3:
-        chosen = [s for s in chosen if s["suite"].startswith("libero_goal_")]
-    selected = [f"{s['suite']}:{s['task_id']}" for s in chosen]
-    for tool in ("object_location", "task_verification"):
-        folder = directory / f"capture-{tool}"
-        folder.mkdir(exist_ok=True)
-        capture = copy.copy(args)
-        capture.training_tool, capture.smoke, capture.pro_recheck = tool, True, True
-        capture.capture_tasks = selected
-        evaluate(capture, protocol, meta, folder)
-        results = {r["episode_key"]: r for r in jsonl(folder / "validation/results.jsonl")}
-        if len(results) != len(selected):
-            raise ValueError("Incomplete training tool capture")
-        captured = 0
-        for key, row in results.items():
-            if row["termination_reason"].startswith("infrastructure_error:"):
-                raise RuntimeError(f"Inspect training tool service in {folder}")
-            trace = Path(row["attempt_dir"]) / "workspace/artifacts/decisions/trace.jsonl"
-            events = transition_events(specs[key], directory / "traces-train" / f"{key}.jsonl", jsonl(trace), tool)
-            if not events and args.pro_v3:
-                print(f"Skipping {key} without a usable {tool} transition", flush=True)
-                continue
-            if not events:
-                raise ValueError(f"No usable {tool} transition for {key}")
-            target = directory / "traces-train" / f"{key}.{tool}.jsonl"
-            if not target.exists():
-                write_jsonl(target, events)
-            captured += 1
-        if not captured:
-            raise ValueError(f"No usable {tool} transitions in {folder}")
+        return config
+    template = read_json(config)
+    if args.resume:
+        previous = checkpoint_meta(args.resume).get("gradient_estimator", {})
+        if previous.get("stage1_skill_ce_weight") != 0.05:
+            raise ValueError("Previous checkpoint lacks the skill loss. Omit --resume to restart "
+                             "from LIBERO-40 with the existing trace and label cache.")
+    template.update(stage1_skill_ce_weight=0.05, eval_every=500, stream_step_limit=None)
+    return freeze(directory / "stage1-pro-v3-skill.json", template)
 
 
 def train(args, protocol, meta, directory):
@@ -168,8 +128,11 @@ def train(args, protocol, meta, directory):
         if not (directory / "recipe.json").exists() and any(
                 (directory / name).exists() for name in ("dataset-binding.json", "ready.json", "labels-train", "labels-dev")):
             raise ValueError("Use an independent V2 folder and --reuse-traces for original rollouts")
-        freeze(directory / "recipe.json", {"recipe": "pro-v3" if args.pro_v3 else "pro-v2", "seed": protocol["seed"],
-                                            "collect_tools": args.collect_tools, "pilot_subset": args.pilot_subset})
+        recipe_path = directory / "recipe.json"
+        # Older directories may contain already-captured training tool examples.
+        cached_tools = read_json(recipe_path).get("collect_tools", False) if recipe_path.exists() else False
+        freeze(recipe_path, {"recipe": "pro-v3" if args.pro_v3 else "pro-v2", "seed": protocol["seed"],
+                                            "collect_tools": cached_tools, "pilot_subset": args.pilot_subset})
     elif (directory / "recipe.json").exists():
         raise ValueError("Cannot reuse a V2 directory with the original recipe")
     if args.pro_v3:
@@ -201,8 +164,6 @@ def train(args, protocol, meta, directory):
                 write_json(collected, {"plan_sha256": file_hash(directory / "collection-plan.json")})
         if read_json(collected)["plan_sha256"] != file_hash(directory / "collection-plan.json"):
             raise ValueError("The collection manifest changed")
-        if args.collect_tools:
-            collect_tools(args, protocol, meta, directory)
         prepare(directory, args.checkpoint, args.teacher_url, args.teacher_model,
                 args.label_workers, protocol, args.benchmark, pro_v2=args.pro_v2)
     record = read_json(ready)
@@ -221,39 +182,20 @@ def train(args, protocol, meta, directory):
         print(f"Training data is ready: {ready}", flush=True)
         return
 
-    if not args.pro_v2:
-        run_segment(args, config, directory)
-        return
-    template = read_json(config)
-    total = ceil(stream.status()[0] / template["batch_size"]) * template["stream_passes"]
-    start = checkpoint_meta(args.resume)["step"] if args.resume else 0
-    if args.pilot_steps and total < args.pilot_steps:
-        raise ValueError(f"Only {total} steps available. Use a larger split or a shorter pilot.")
-    end = args.pilot_steps or total
-    if args.pro_v3 and args.resume and args.resume.name == "checkpoint":
-        validate_segment(args, protocol)
-        if start == end:
-            print(f"Final dev validation passed at step {end}", flush=True)
-            return
-    if start >= end:
-        raise ValueError("No remaining steps")
-    while start < end:
-        # Catch a motion collapse early even on a fresh full-data run.
-        stop = min(end, start + args.closed_loop_every)
-        if not args.pilot_steps and start < 100:
-            stop = min(stop, 100)
-        segment = freeze(directory / f"stage1-until-{stop}.json", dict(template, stream_step_limit=stop))
-        output = run_segment(args, segment, directory)
-        args.resume = output / "checkpoint"
-        validate_segment(args, protocol)
-        start = stop
+    config = pro_training_config(args, config, directory)
+    if args.pilot_steps:
+        template = read_json(config)
+        total = ceil(stream.status()[0] / template["batch_size"]) * template["stream_passes"]
+        if total < args.pilot_steps:
+            raise ValueError(f"Only {total} steps available. Use a larger split or a shorter pilot.")
+        config = freeze(directory / f"pilot-{args.pilot_steps}.json", dict(template, stream_step_limit=args.pilot_steps))
+    run_segment(args, config, directory)
 
 
 def train_online(args, protocol, meta, directory, collector, environment):
     """Overlap simulation, labeling and training. The parent owns all child lifetimes."""
     complete = directory / "dataset-complete.json"
     collected = directory / "collection-complete.json"
-    tools = directory / "tools-complete.json"
     ready = directory / "ready.json"
     if not complete.exists():
         # Freeze the split and finish importing matching traces before labeling.
@@ -267,7 +209,7 @@ def train_online(args, protocol, meta, directory, collector, environment):
     with ExitStack() as stack:
         policy_stack = stack.enter_context(ExitStack())
         processes = []
-        args.shared_policy = False
+        collecting = False
         if not complete.exists():
             digest = teacher_digest(args.teacher_url, args.teacher_model)
             binding = directory / "dataset-binding.json"
@@ -276,7 +218,7 @@ def train_online(args, protocol, meta, directory, collector, environment):
             if not collected.exists():
                 gpu, = available(args.gpus[:1], args.policy_min_free_mib, wait=True)
                 openpi_service(policy_stack, args, gpu, directory)
-                args.shared_policy = True
+                collecting = True
                 processes.append(stack.enter_context(child(collector, directory / "collector.log", extra_env=environment)))
             command = [sys.executable, "-u", ROOT / "scripts/prepare_pro_online.py", directory,
                        args.checkpoint, args.teacher_url, args.teacher_model, str(args.label_workers)]
@@ -285,33 +227,16 @@ def train_online(args, protocol, meta, directory, collector, environment):
                   flush=True)
 
         def monitor():
+            nonlocal collecting
             finished = check_children(processes)
-            if args.shared_policy and processes[0][0].poll() == 0:
+            if collecting and processes[0][0].poll() == 0:
                 freeze(collected, {"plan_sha256": identity})
-                args.shared_policy = False
+                collecting = False
                 policy_stack.close()
             if finished and not complete.is_file():
                 raise RuntimeError(f"Online preparation ended without {complete}")
             return finished
 
-        def ensure_tools():
-            if not tools.exists():
-                required = first_tool_specs(read_json(manifest)["splits"]["train"])
-                while not all((directory / "traces-train" / f"{s['key']}.jsonl").is_file() for s in required):
-                    monitor()
-                    if not args.shared_policy:
-                        raise ValueError("Missing training views for tool capture")
-                    sleep(3)
-                monitor()
-                collect_tools(args, protocol, meta, directory)
-                count = sum(len(list((directory / "traces-train").glob(f"*.{tool}.jsonl")))
-                            for tool in ("object_location", "task_verification"))
-                freeze(tools, {"manifest": identity, "files": count})
-            if read_json(tools)["manifest"] != identity:
-                raise ValueError("The training tool plan changed")
-
-        if args.prepare_only:
-            ensure_tools()
         while not ready.is_file():
             if monitor() and not ready.is_file():
                 raise RuntimeError("The online producer did not release a training batch")
@@ -338,61 +263,12 @@ def train_online(args, protocol, meta, directory, collector, environment):
         if complete.is_file():
             check_complete()
         if not args.prepare_only:
-            train_stream_segments(args, protocol, directory, read_json(config), stream, monitor, ensure_tools)
+            config = pro_training_config(args, config, directory)
+            run_segment(args, config, directory, monitor=monitor)
         while not monitor():
             sleep(5)
         check_complete()
         print(f"Online data ready: {complete}", flush=True)
-
-
-def train_stream_segments(args, protocol, directory, template, stream, monitor, ensure_tools):
-    start = checkpoint_meta(args.resume)["step"] if args.resume else 0
-    if args.resume and args.resume.name == "checkpoint":
-        validate_segment(args, protocol)
-    while True:
-        monitor()
-        count, sealed = stream.status()
-        # Only the sealed stream has a final epoch length. Until sealing the trainer
-        # waits at the end of the published prefix without replaying it.
-        stop = min(100, start + args.closed_loop_every) if start < 100 else start + args.closed_loop_every
-        if sealed:
-            total = ceil(count / template["batch_size"]) * template["stream_passes"]
-            if start == total:
-                return
-            if start > total:
-                raise ValueError("Resume step exceeds the sealed stream budget")
-            stop = min(stop, total)
-        if start >= 100 and not sealed:
-            ensure_tools()
-        segment = freeze(directory / f"stage1-until-{stop}.json", dict(template, stream_step_limit=stop))
-        output = run_segment(args, segment, directory, monitor=monitor)
-        args.resume = output / "checkpoint"
-        actual = checkpoint_meta(args.resume)["step"]
-        if not start < actual <= stop:
-            raise RuntimeError(f"Unexpected segment end at step {actual}")
-        monitor()
-        validate_segment(args, protocol)
-        start = actual
-
-
-def validate_segment(args, protocol):
-    folder = args.resume.parent / "closed-loop"
-    folder.mkdir(exist_ok=True)
-    validation = copy.copy(args)
-    validation.checkpoint = args.resume
-    validation.dev_smoke = validation.smoke = True
-    validation.mode = "eval"
-    meta = checkpoint_meta(args.resume)
-    report = folder / "closed-loop.json"
-    summary = read_json(report) if report.is_file() else None
-    if summary is None or summary["infrastructure_errors"]:
-        summary = evaluate(validation, protocol, meta, folder)
-    elif args.pro_v3:
-        identity = read_json(folder / "evaluation-inputs.json")
-        if (not identity.get("pro_v3") or not identity.get("dev_smoke") or identity["protocol"] != protocol
-                or identity["checkpoint_sha256"] != file_hash(args.resume / "jevlocal.json")):
-            raise ValueError(f"Dev check does not match the resumed checkpoint in {folder}")
-    check_progress(summary, folder, args.pro_v3)
 
 
 def run_segment(args, config, directory, *, monitor=None):
@@ -434,9 +310,6 @@ def evaluate(args, protocol, meta, directory):
         identity.update(dev_smoke=args.dev_smoke, pro_recheck=args.pro_recheck, pro_v2=args.pro_v2)
     if args.pro_v3:
         identity["pro_v3"] = True
-    if args.training_tool:
-        identity["training_tool"] = args.training_tool
-        identity["capture_tasks"] = args.capture_tasks
     if args.local_vision_cuda:
         local_vision_assets()
         identity.update(vision_model=LOCAL_VISION_MODEL, vision_url="local-cuda", vision_context=32768)
@@ -445,8 +318,6 @@ def evaluate(args, protocol, meta, directory):
     harness = read_json(ROOT / "configs/harness-libero-guard.json")
     if args.pro_recheck or args.pro_v2:
         harness.update(pro_recheck=args.pro_recheck, pro_v2=args.pro_v2)
-    if args.training_tool:
-        harness.update(pro_training_tool=args.training_tool, max_iterations=3)
     jev_port = args.port_base + 3
     harness.update(endpoint=f"http://127.0.0.1:{jev_port}", chunk_steps=protocol["chunk_steps"])
     harness_path = freeze(directory / "harness.json", harness)
@@ -455,8 +326,6 @@ def evaluate(args, protocol, meta, directory):
     output = directory / "validation"
     budget = protocol["splits"]["dev" if args.dev_smoke else "test"] if args.benchmark == "libero-pro" else {
         "start_trial": 0, "trials_per_task": 1}
-    if args.training_tool:
-        budget = protocol["splits"]["train"]
     command = [args.sim_python, "-u", "-m", "emerge_jev.benchmarks.libero_series", args.benchmark,
                "--decision-config", harness_path, "--driver-config", driver, "--output-dir", output,
                "--start-trial", str(budget["start_trial"]),
@@ -475,8 +344,8 @@ def evaluate(args, protocol, meta, directory):
         for dimension in protocol["dimensions"]:
             command.extend(["--dimension", dimension])
         if args.smoke:
-            tasks = args.capture_tasks if args.training_tool else ("libero_goal_swap:0", "libero_goal_task:0")
-            if args.pro_v3 and args.dev_smoke and not args.training_tool:
+            tasks = ("libero_goal_swap:0", "libero_goal_task:0")
+            if args.pro_v3 and args.dev_smoke:
                 tasks = PRO_DEV_TASKS
             for task in tasks:
                 command.extend(["--only-task", task])
@@ -507,8 +376,7 @@ def evaluate(args, protocol, meta, directory):
         agent["model_services"] = discovery
         agent_path = Path(tmp) / "agent.json"
         write_json(agent_path, agent)
-        if not getattr(args, "shared_policy", False):
-            openpi_service(stack, args, policy, directory)
+        openpi_service(stack, args, policy, directory)
         default_python = Path(args.sim_python).parents[2] / "perception_server/bin/python"
         python = require_file(Path(os.environ.get("EMERGE_PERCEPTION_PYTHON", default_python)))
         for index, (service, variable) in enumerate((("vggt", "VGGT_CHECKPOINT"), ("sam3", "SAM3_CHECKPOINT")), 1):
@@ -575,40 +443,35 @@ def main(benchmark):
         parser.add_argument("--full-robustness", action="store_true",
                             help="Evaluate the unadapted checkpoint on all official Plus variants")
         parser.add_argument("--canonical-libero-source", type=Path, default=ROOT / "third_party/LIBERO")
-    parser.set_defaults(pro_v3=False, local_vision_cuda=False, collect_tools=False, training_tool=None, pro_v2=False, pro_recheck=False, dev_smoke=False, pilot_steps=None)
+    parser.set_defaults(pro_v3=False, local_vision_cuda=False, pro_v2=False, pro_recheck=False, dev_smoke=False, pilot_steps=None)
     if benchmark == "libero-pro":
         parser.add_argument("--pilot-subset", action="store_true")
         parser.add_argument("--reuse-traces", type=Path)
         parser.add_argument("--local-vision-cuda", action="store_true",
-                            help="Use the local 32k vision server for validation and tool capture")
-        parser.add_argument("--collect-tools", action="store_true")
-        parser.add_argument("--pro-v3", action="store_true", help="Stream PRO training during train-first collection, with eight dev checks")
+                            help="Use the local 32k vision server for evaluation")
+        parser.add_argument("--pro-v3", action="store_true", help="Stream PRO training without automatic simulation evaluations")
         parser.add_argument("--pro-v2", action="store_true")
         parser.add_argument("--pro-recheck", action="store_true")
         parser.add_argument("--dev-smoke", action="store_true", help="Trial 45 only, two episodes or eight with V3")
         parser.add_argument("--pilot-steps", type=int)
-        parser.add_argument("--closed-loop-every", type=int)
     args = parser.parse_args()
     if args.pro_v3:
-        args.pro_v2 = args.pro_recheck = args.local_vision_cuda = True
-        args.collect_tools = args.mode == "stage1"
-    if args.pro_v2 and args.closed_loop_every is None:
-        args.closed_loop_every = 6000 if args.pro_v3 else 3000
+        args.pro_v2 = True
+        if args.mode == "eval":
+            args.pro_recheck = args.local_vision_cuda = True
     args.train_min_free_mib = args.min_free_mib if args.min_free_mib is not None else 40960
     if args.min_free_mib is None:
         args.min_free_mib = 60000 if args.local_vision_cuda else 40960
     if args.local_vision_cuda and (args.agent_config or args.port_base > 65531):
         parser.error("--local-vision-cuda needs five ports and no --agent-config")
-    if (args.collect_tools or getattr(args, "reuse_traces", None)) and (not args.pro_v2 or args.mode != "stage1"):
-        parser.error("--reuse-traces and --collect-tools require PRO V2 Stage 1")
+    if getattr(args, "reuse_traces", None) and (not args.pro_v2 or args.mode != "stage1"):
+        parser.error("--reuse-traces requires PRO V2/V3 Stage 1")
     if args.dev_smoke:
         args.smoke = True
     if getattr(args, "pilot_subset", False) and not args.pilot_steps:
         parser.error("--pilot-subset needs --pilot-steps")
     if args.pilot_steps is not None and (not args.pro_v2 or args.mode != "stage1" or not 100 <= args.pilot_steps <= 500):
         parser.error("--pilot-steps requires PRO V2 Stage 1 and 100–500 steps")
-    if args.pro_v2 and args.closed_loop_every < 1:
-        parser.error("closed-loop interval must be positive")
     if args.pro_recheck and args.mode == "stage1" and not args.pro_v2:
         parser.error("--pro-recheck requires evaluation or V2 validation")
     args.benchmark = benchmark

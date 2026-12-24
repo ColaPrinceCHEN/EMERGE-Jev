@@ -12,11 +12,10 @@ import sys
 from time import sleep
 
 from emerge_jev.benchmarks.robotwin2 import (
-    LOCK, ROOT, TASKS, NODES, expected_counts, label_distribution, protocol, split_ids, verify,
+    LOCK, ROOT, TASKS, expected_counts, protocol, verify,
 )
-from emerge_jev.io import digest, file_hash, publish, read_json, write_json, write_jsonl
-from emerge_jev.jevlocal.data import assert_disjoint, read_rows
-from emerge_jev.jevlocal.stream import DecisionStream
+from emerge_jev.io import file_hash, publish, read_json, write_json
+from robotwin2_stream import OnlineLabels, checked_config
 from evaluate_libero_checkpoints import evaluation_gpus, gpu_selection, server
 from libero_teacher import teacher_files
 from run_libero90_stage1 import CPU_ENV, child, require_file
@@ -59,64 +58,6 @@ def teacher(work, port, files, gpu=None):
     return server(command, port, gpu or "", work / "teacher.log", health="/health", extra_env=env)
 
 
-def assemble(work, plan, network):
-    from transformers import AutoConfig, AutoTokenizer
-    from emerge_jev.jevlocal.network import NetworkConfig, encode_decision
-    from emerge_jev.jevlocal.schema import Decision
-    from prepare_libero40_online import distributed_dev_order
-
-    p = plan["protocol"]
-    tokenizer = AutoTokenizer.from_pretrained(network["model_path"], local_files_only=True)
-    limit = AutoConfig.from_pretrained(network["model_path"], local_files_only=True).max_position_embeddings
-    config = NetworkConfig(**network)
-    splits = {}
-    for split, ids in split_ids(p, plan["smoke"]).items():
-        rows = []
-        for i in ids:
-            for task in plan["tasks"]:
-                key = f"robotwin2:{task}:demo_clean:{i:02d}"
-                items = read_rows(work / f"labels-{split}" / (key + ".jsonl"))
-                if ([r["node"] for r in items] != list(NODES) * p["frames_per_demo"]
-                        or any(r["episode_id"] != key or r["initial_state_id"] != key
-                               or r["teacher_sha256"] != plan["teacher_sha256"]
-                               or r.get("label_source") != "teacher_agent" or not r.get("teacher_evidence")
-                               or r["state"]["task_id"] != TASKS.index(task) for r in items)):
-                    raise ValueError(f"Inconsistent labels in {key}")
-                for row in items:
-                    encode_decision(Decision.from_dict(row), tokenizer, config, limit)
-                rows.extend(items)
-        splits[split] = rows
-    assert_disjoint(splits["train"], splits["dev"])
-    full = not plan["smoke"] and len(plan["tasks"]) == len(TASKS)
-    counts = {name: label_distribution(rows, full=full and name == "train") for name, rows in splits.items()}
-    print(f"Teacher labels: {counts}", flush=True)
-    if len(counts["train"]["recovery"]) == 1:
-        print("Warning: only one recovery label observed. Review the teacher evidence before interpreting recovery.")
-    dev = work / "dev.jsonl"
-    if not dev.exists():
-        write_jsonl(dev, distributed_dev_order(splits["dev"]))
-    if read_rows(dev) != distributed_dev_order(splits["dev"]):
-        raise ValueError("The dev split changed")
-    database = work / "train.sqlite"
-    if not database.exists():
-        DecisionStream.create(database)
-    stream = DecisionStream(database)
-    if not stream.status()[1]:
-        stream.publish(splits["train"], seal=True)
-    if stream.status() != (len(splits["train"]), 1):
-        raise ValueError("Incomplete training stream")
-    template = read_json(ROOT / "configs/train-stage1-a100.json")
-    template.update(network=network, steps=plan["counts"]["updates"], train=str(database), dev=str(dev), out=str(work / "training"),
-                    seed=p["seed"], stream_passes=p["training_passes"], batch_size=p["batch_size"],
-                    checkpoint_backbone=True, stage1_ce_weight=p["stage1_ce_weight"],
-                    keep_stream_checkpoints=1, save_every=p["save_every"],
-                    eval_every=p["eval_every"], eval_limit=min(150, len(splits["dev"])))
-    config_path = work / f"stage1-robotwin2-seed-{p['seed']}.json"
-    bind(config_path, template)
-    write_json(work / "ready.json", {"label_counts": counts, "config": str(config_path), "config_sha256": file_hash(config_path),
-               "dev_sha256": file_hash(dev), "stream_id": stream.identity, "plan": digest(plan)})
-
-
 def train(args, p, tasks, work, meta):
     if meta.get("calibration_protocol") or meta["mode"] != "rationale":
         raise ValueError("Adapt from an uncalibrated rationale-mode checkpoint")
@@ -145,26 +86,46 @@ def train(args, p, tasks, work, meta):
                 print("Raw inputs verified. Teacher labels have not yet been generated.")
                 return
         else:
-            gpu = None
-            if args.teacher_device == "gpu":
-                devices, issues = gpu_selection(args.gpus[:1], 10240)
-                if issues:
-                    raise RuntimeError("\n".join(issues))
-                gpu = devices[0]
-            print(f"Labeling with Qwen3-VL on {args.teacher_device}. Complete episodes are cached.", flush=True)
-            with teacher(work, args.port_base, files, gpu):
-                subprocess.run(command, check=True, env=env)
-            assemble(work, plan, network)
-    record = read_json(ready)
-    stream = DecisionStream(work / "train.sqlite")
-    config = Path(record["config"])
-    if (record["plan"] != digest(plan) or stream.identity != record["stream_id"]
-            or stream.status() != (counts["rows"]["train"], 1) or record["config_sha256"] != file_hash(config)
-            or record["dev_sha256"] != file_hash(work / "dev.jsonl")):
-        raise ValueError("The frozen RoboTwin training data changed")
-    print(f"Training data ready at {config}", flush=True)
-    if args.prepare_only:
-        return
+            with ExitStack() as labeling:
+                gpu = None
+                if args.teacher_device == "gpu":
+                    devices, issues = gpu_selection(args.gpus[:1], 10240)
+                    if issues:
+                        raise RuntimeError("\n".join(issues))
+                    gpu = devices[0]
+                log = work / "labels.log"
+                print(f"Streaming Qwen3-VL labels on {args.teacher_device}. Progress: {log}", flush=True)
+                labeling.enter_context(teacher(work, args.port_base, files, gpu))
+                reader, _ = labeling.enter_context(child(command, log, extra_env=env))
+                publisher = OnlineLabels(work, plan, network)
+
+                def pump():
+                    if publisher.done:
+                        return True
+                    code = reader.poll()
+                    if code not in (0, None):
+                        raise RuntimeError(f"Teacher reader exited with code {code}. See {log}")
+                    warm = publisher.advance(reader_finished=code == 0)
+                    if publisher.done:
+                        labeling.close()
+                    return warm
+
+                while not pump():
+                    sleep(2)
+                if not args.prepare_only:
+                    train_stream(args, work, publisher.config, pump)
+                while not publisher.done:
+                    pump()
+                    if not publisher.done:
+                        sleep(2)
+                checked_config(work, plan)
+                return
+    config = checked_config(work, plan)
+    if not args.prepare_only:
+        train_stream(args, work, config)
+
+
+def train_stream(args, work, config, pump=None):
     output = work / f"training-{datetime.now():%Y%m%d-%H%M%S-%f}"
     command = [sys.executable, ROOT / "scripts/train_jev.py", "stage1", "--gpus", *map(str, args.gpus),
                "--config", config, "--out", output, "--min-free-mib", str(args.min_free_mib)]
@@ -175,6 +136,8 @@ def train(args, p, tasks, work, meta):
         return
     log = output.with_suffix(".log")
     while True:
+        if pump:
+            pump()
         devices, issues = gpu_selection(args.gpus, args.min_free_mib)
         if not devices:
             print(f"Waiting for the selected GPUs. {issues}", flush=True)
@@ -184,6 +147,9 @@ def train(args, p, tasks, work, meta):
         print(f"Starting two-GPU Jev Stage 1. Progress: {log}", flush=True)
         with child(command, log, extra_env={"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
                                              "PYTHONUNBUFFERED": "1"}) as (proc, _):
+            while pump and proc.poll() is None:
+                pump()
+                sleep(3)
             code = proc.wait()
         if code == 0:
             require_file(output / "checkpoint/jevlocal.json")

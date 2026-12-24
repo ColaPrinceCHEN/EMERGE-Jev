@@ -105,11 +105,21 @@ class PlannedSplits:
 
     def __init__(self, manifest):
         self.identity = file_hash(manifest)
-        splits = read_json(manifest)["splits"]
+        spec = read_json(manifest)
+        splits = spec["splits"]
         self.episodes = {}
         states = set()
         ids = set()
-        for split in ("train", "dev", "test"):
+        # RoboTwin tests use simulator scenes and have no demonstration IDs.
+        names = ("train", "dev", "test")
+        if spec.get("format") == "robotwin2.demos.v1":
+            names = ("train", "dev")
+            if set(splits) != set(names) or any(
+                not e["key"].startswith("robotwin2:") or e["suite"] != "aloha-agilex"
+                for rows in splits.values() for e in rows
+            ):
+                raise ValueError("Invalid RoboTwin demonstrations")
+        for split in names:
             specs = splits[split]
             entries = {s["key"]: (s["suite"], s["task_id"], s["initial_state_id"]) for s in specs}
             if (not entries or len(entries) != len(specs) or ids.intersection(entries)

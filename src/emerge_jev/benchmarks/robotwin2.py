@@ -55,6 +55,21 @@ def split_ids(p, smoke=False):
             "train": range(2 if smoke else boundary)}
 
 
+def label_jobs(plan):
+    """Start with training, then spread held-out work across the first training pass."""
+    ids = split_ids(plan["protocol"], plan["smoke"])
+    tasks = plan["tasks"]
+    dev = iter((task, "dev", i) for i in ids["dev"] for task in tasks)
+    train = ((task, "train", i) for i in ids["train"] for task in tasks)
+    for n, job in enumerate(train, 1):
+        yield job
+        if n >= 4 and (n - 4) % 3 == 0:
+            held_out = next(dev, None)
+            if held_out:
+                yield held_out
+    yield from dev
+
+
 def verify(path, spec, *, checksum=True):
     if not path.is_file() or path.stat().st_size != spec["bytes"]:
         raise ValueError(f"Missing or incomplete file {path}. Run bash scripts/setup_robotwin2.sh")

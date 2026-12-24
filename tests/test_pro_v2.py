@@ -138,36 +138,7 @@ def test_pro_v3_keeps_whole_groups_and_real_evidence(monkeypatch):
                     r["uid"].split(":")[1] in ("0", "2", "3", "4", "6", "8", "10", "after-tool")]
 
 
-def test_pro_v3_dev_gate(monkeypatch):
-    import pytest
+def test_pro_v3_manual_dev_panel(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    from run_libero_perturbed import check_progress, PRO_DEV_TASKS
+    from run_libero_perturbed import PRO_DEV_TASKS
     assert len(set(PRO_DEV_TASKS)) == 8
-    summary = dict(episodes=8, infrastructure_errors=0, action_rate=1, zero_action_failure_rate=0, success_rate=0)
-    with pytest.raises(RuntimeError, match="No official"):
-        check_progress(summary, "dev", True)
-    summary["success_rate"] = 1/8
-    check_progress(summary, "dev", True)
-    for change in (dict(infrastructure_errors=1), dict(episodes=7), dict(zero_action_failure_rate=1/8)):
-        with pytest.raises(RuntimeError):
-            check_progress({**summary, **change}, "dev", True)
-
-
-def test_pro_v3_resume_rechecks_failed_segment(monkeypatch, tmp_path):
-    import pytest
-    from types import SimpleNamespace
-    from emerge_jev.io import file_hash, write_json
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    import run_libero_perturbed as launcher
-    checkpoint = tmp_path / "checkpoint"
-    checkpoint.mkdir()
-    write_json(checkpoint / "jevlocal.json", {"step": 100})
-    folder = tmp_path / "closed-loop"
-    folder.mkdir()
-    write_json(folder / "evaluation-inputs.json", dict(pro_v3=True, dev_smoke=True, protocol={},
-               checkpoint_sha256=file_hash(checkpoint / "jevlocal.json")))
-    write_json(folder / "closed-loop.json", dict(episodes=8, infrastructure_errors=0, action_rate=1,
-               zero_action_failure_rate=0, success_rate=0))
-    monkeypatch.setattr(launcher, "checkpoint_meta", lambda _: {"step": 100})
-    with pytest.raises(RuntimeError, match="No official"):
-        launcher.validate_segment(SimpleNamespace(resume=checkpoint, pro_v3=True), {})
